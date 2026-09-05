@@ -1,32 +1,43 @@
 # emulator-manager configuration
 #
-# Calibration is read automatically from display-calibrator's udev rule.
-# This file contains emulator paths, launch options, behavioral settings,
-# audio settings, and UI prefs.
+# Copied to ~/.config/emulator-manager/config.ini on first install.
+# The Settings window edits [emulators], [launch.*], [behavior] and [ui].
+# [device] and [screen] are read by the touch shim only.
+#
+# Calibration is read from display-calibrator's udev rule, not from here.
 
 [emulators]
 # Paths to emulator binaries (auto-detected on first run if not set)
 sheepshaver_path = ~/SheepShaver/SheepShaver.bin
 basilisk_path = ~/BasiliskII/BasiliskII.bin
 
-# Launch sections are auto-created on first run from emulator prefs
-# at ~/.config/SheepShaver/prefs and ~/.config/BasiliskII/prefs
+# [launch.sheepshaver] / [launch.basilisk] are created on first run,
+# seeded from ~/.config/SheepShaver/prefs and ~/.config/BasiliskII/prefs.
 
 [device]
 # Touchscreen evdev path (leave empty to auto-detect)
 path =
 
-# Path to display-calibrator's udev calibration rule
+# udev rule containing LIBINPUT_CALIBRATION_MATRIX
 calibration_rule = /etc/udev/rules.d/99-touchscreen-calibration.rules
 
 [screen]
-# Logical resolution (after compositor scaling)
-width = 1024
-height = 768
+# X screen size in pixels — the space XTEST pointer coordinates use.
+# "auto" asks the X server (xdotool getdisplaygeometry).
+width = auto
+height = auto
+
+# Display rotation: auto | 0 | 90 | 180 | 270
+# The calibration matrix maps raw touch into the compositor's space; a
+# rotated output needs the same rotation applied before XTEST.  "auto"
+# reads it from wlr-randr (wlroots) or xrandr (X11).
+rotation = auto
 
 [behavior]
-# Milliseconds to delay click after a large position jump
-click_delay_ms = 100
+# Milliseconds between moving the pointer and pressing the button on
+# touch-down.  Keeps the click landing where you touched rather than
+# at the previous pointer position.
+touchdown_hold_ms = 20
 
 # Seconds to hold before long-press triggers double-click
 long_press_time = 2.0
@@ -36,10 +47,6 @@ hold_tolerance = 30
 
 # Seconds between focus checks (lower = more responsive, more CPU)
 focus_check_interval = 0.25
-
-[audio]
-# Enable PipeWire/WirePlumber audio dropout prevention
-prevent_dropout = false
 
 [ui]
 # Show the tray icon (set to false to hide; reopen from app menu)

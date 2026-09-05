@@ -47,43 +47,59 @@ if [[ ! -x "$EMU_BINARY" ]]; then
     exit 1
 fi
 
-# ── Detect compositor and set DISPLAY/XAUTHORITY ──
+# ── Locate the graphical session (only needed when run from SSH) ──
+#
+# Launched from the tray or kiosk-manager these are already set.  From a
+# shell we look in the user's systemd environment (compositors import
+# their display variables there), then probe the sockets directly.  We
+# deliberately do not read another process's /proc/PID/environ: that is
+# its environment at exec time, not what it exports to its children.
 
 detect_display() {
-    [[ -n "${DISPLAY:-}" && -n "${XAUTHORITY:-}" ]] && return 0
+    export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
 
-    local compositor_pid=""
-    local compositor_name=""
+    if [[ -z "${DISPLAY:-}" || -z "${WAYLAND_DISPLAY:-}" ]] && command -v systemctl >/dev/null 2>&1; then
+        local envdump
+        envdump=$(systemctl --user show-environment 2>/dev/null || true)
+        [[ -z "${DISPLAY:-}" ]]         && DISPLAY=$(sed -n 's/^DISPLAY=//p'         <<<"$envdump" | head -n1)
+        [[ -z "${WAYLAND_DISPLAY:-}" ]] && WAYLAND_DISPLAY=$(sed -n 's/^WAYLAND_DISPLAY=//p' <<<"$envdump" | head -n1)
+        [[ -z "${XAUTHORITY:-}" ]]      && XAUTHORITY=$(sed -n 's/^XAUTHORITY=//p'      <<<"$envdump" | head -n1)
+    fi
 
-    for name in labwc wayfire sway; do
-        compositor_pid=$(pgrep -u "$(id -u)" -x "$name" 2>/dev/null | head -n1 || true)
-        if [[ -n "$compositor_pid" ]]; then
-            compositor_name="$name"
+    # Wayland socket (needed by wlr-randr for rotation auto-detect)
+    if [[ -z "${WAYLAND_DISPLAY:-}" ]]; then
+        local s
+        for s in "$XDG_RUNTIME_DIR"/wayland-[0-9]*; do
+            [[ -S "$s" ]] || continue          # skips wayland-0.lock
+            WAYLAND_DISPLAY="${s##*/}"
             break
-        fi
-    done
+        done
+    fi
 
-    if [[ -n "$compositor_pid" ]]; then
-        local env_file="/proc/$compositor_pid/environ"
-        if [[ -r "$env_file" ]]; then
-            DISPLAY=$(tr '\0' '\n' < "$env_file" | sed -n 's/^DISPLAY=//p' | head -n1)
-            XAUTHORITY=$(tr '\0' '\n' < "$env_file" | sed -n 's/^XAUTHORITY=//p' | head -n1)
-            WAYLAND_DISPLAY=$(tr '\0' '\n' < "$env_file" | sed -n 's/^WAYLAND_DISPLAY=//p' | head -n1)
-            XDG_RUNTIME_DIR=$(tr '\0' '\n' < "$env_file" | sed -n 's/^XDG_RUNTIME_DIR=//p' | head -n1)
-            export DISPLAY="${DISPLAY:-:0}"
-            export XAUTHORITY="${XAUTHORITY:-$HOME/.Xauthority}"
-            export WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-}"
-            export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
-            echo "[wrapper] Detected $compositor_name (pid $compositor_pid)"
-        fi
+    # X socket — verify it actually answers before trusting it
+    if [[ -z "${DISPLAY:-}" ]]; then
+        local sock cand
+        for sock in /tmp/.X11-unix/X[0-9]*; do
+            [[ -S "$sock" ]] || continue
+            cand=":${sock##*/X}"
+            if DISPLAY="$cand" xset q >/dev/null 2>&1; then
+                DISPLAY="$cand"
+                break
+            fi
+        done
     fi
 
     export DISPLAY="${DISPLAY:-:0}"
-    export XAUTHORITY="${XAUTHORITY:-$HOME/.Xauthority}"
+    [[ -n "${WAYLAND_DISPLAY:-}" ]] && export WAYLAND_DISPLAY
+    if [[ -n "${XAUTHORITY:-}" ]]; then
+        export XAUTHORITY
+    elif [[ -f "$HOME/.Xauthority" ]]; then
+        export XAUTHORITY="$HOME/.Xauthority"
+    fi
 }
 
 detect_display
-echo "[wrapper] DISPLAY=$DISPLAY"
+echo "[wrapper] DISPLAY=$DISPLAY WAYLAND_DISPLAY=${WAYLAND_DISPLAY:-<unset>}"
 
 # ── Audio: keepalive stream ──
 # Prevents the vc4-hdmi driver from deadlocking when its PCM stream
@@ -179,5 +195,6 @@ if [[ -n "$SHIM_PID" ]]; then
 fi
 
 wait "$EMU_PID" || true
+EMU_PID=""   # already reaped; cleanup must not kill a reused PID
 
 echo "[wrapper] Emulator exited."

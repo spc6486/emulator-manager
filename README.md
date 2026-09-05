@@ -31,8 +31,10 @@ python3 /opt/emulator-manager/emulator-manager-tray.py &
 
 ## Uninstall
 
+From the application menu (Emulator Manager → Uninstall), or:
+
 ```bash
-sudo /opt/emulator-manager/install.sh --uninstall
+/opt/emulator-manager/install.sh --uninstall
 ```
 
 ## Settings
@@ -45,11 +47,11 @@ Per emulator: binary path (auto-discovered on first run), Open folder button to 
 
 ### Touch tab
 
-Adjustable behavior for the touch shim: tap accuracy delay, hold-to-double-click timing, finger wobble allowance, and focus check responsiveness. Also displays the current calibration matrix from [display-calibrator](https://github.com/spc6486/display-calibrator) if installed.
+Adjustable behavior for the touch shim: touch-down hold (the gap between moving the pointer and pressing the button), hold-to-double-click timing, finger wobble allowance, and focus check responsiveness. Also displays the current calibration matrix from [display-calibrator](https://github.com/spc6486/display-calibrator) if installed.
 
 ### Audio tab
 
-Single toggle to enable audio dropout prevention. When enabled, the emulator wrapper creates WirePlumber and PipeWire-Pulse drop-in configs that only affect emulator processes.
+Informational. A silent audio keepalive stream runs alongside every emulator session to keep the HDMI PCM path active — this is what prevents the vc4-hdmi driver deadlock that otherwise freezes the emulator. It is always on. Audio may still drop out after extended use; that is an internal SheepShaver/BasiliskII audio-thread stall on ARM64 and is not addressable from the host side.
 
 ## CLI usage
 
@@ -57,12 +59,17 @@ Launch emulators directly without the tray app:
 
 ```bash
 emu-wrapper --binary /path/to/SheepShaver.bin --window-name SheepShaver --nogui --screen win/1024/768
-emu-wrapper --binary /path/to/BasiliskII.bin --window-name "Basilisk II" --nogui --audio-fix
+emu-wrapper --binary /path/to/BasiliskII.bin --window-name "Basilisk II" --nogui
 ```
 
 ## Configuration
 
-Settings are stored at `~/.config/emulator-manager/config.ini`. Changes made in the Settings window take effect on Apply. Touch shim settings can also be reloaded without restarting: `killall -HUP touch_shim.py`.
+Settings are stored at `~/.config/emulator-manager/config.ini`. Changes made in the Settings window take effect on Apply. Touch shim settings can also be reloaded without restarting: `pkill -HUP -f touch_shim.py`.
+
+Two shim-only settings live under `[screen]` and are not in the UI:
+
+- `width` / `height` — X screen size, the space XTEST pointer coordinates use. `auto` (default) asks the X server.
+- `rotation` — `auto` (default), `0`, `90`, `180` or `270`. The calibration matrix maps raw touch into the compositor's space; a rotated output needs the same rotation applied before injection. `auto` reads it from `wlr-randr` or `xrandr`. If touch is mirrored inside the emulator but correct on the desktop, set this explicitly.
 
 ## Files
 
@@ -72,6 +79,9 @@ Settings are stored at `~/.config/emulator-manager/config.ini`. Changes made in 
 | `/usr/local/bin/emu-wrapper` | Launcher symlink |
 | `~/.config/emulator-manager/config.ini` | User settings |
 | `/etc/xdg/autostart/emulator-manager.desktop` | Tray autostart |
+| `/etc/systemd/user/emulator-manager-idle.service` | Idle bridge (backlight wake) — starts at session start, restarts on failure |
+| `$XDG_RUNTIME_DIR/emulator-manager-idle.pid` | Idle bridge pidfile (shim signals this PID) |
+| `/etc/udev/rules.d/99-uinput.rules` | `/dev/uinput` access for the idle bridge |
 | `/usr/share/applications/emulator-manager.desktop` | App menu entry |
 
 ## Requirements
@@ -79,7 +89,9 @@ Settings are stored at `~/.config/emulator-manager/config.ini`. Changes made in 
 - Raspberry Pi with a USB touchscreen
 - Wayland compositor (labwc, Wayfire, or Sway)
 - SheepShaver and/or BasiliskII
-- Python 3, python3-gi, python3-evdev, xdotool
+- Python 3, python3-gi, python3-evdev, gir1.2-ayatanaappindicator3-0.1
+- xdotool, x11-xserver-utils (`xset`), pulseaudio-utils (`pacat`), policykit-1 (`pkexec`)
+- wlr-randr (optional — rotation auto-detect on wlroots compositors)
 
 ## License
 

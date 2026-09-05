@@ -128,9 +128,14 @@ class Config:
         self.save()
 
     def _ensure_sections(self):
-        for section in ("emulators", "behavior", "audio", "ui"):
+        for section in ("emulators", "behavior", "ui"):
             if not self.cp.has_section(section):
                 self.cp.add_section(section)
+        # Drop settings from earlier versions that no longer do anything
+        if self.cp.has_section("audio"):
+            self.cp.remove_section("audio")
+        if self.cp.has_option("behavior", "click_delay_ms"):
+            self.cp.remove_option("behavior", "click_delay_ms")
         for emu in EMULATORS:
             sect = f"launch.{emu['key']}"
             if not self.cp.has_section(sect):
@@ -142,11 +147,10 @@ class Config:
                 self.cp.set(sect, "fullscreen",
                             str(fs).lower() if fs is not None else "false")
         defaults = {
-            ("behavior", "click_delay_ms", "100"),
+            ("behavior", "touchdown_hold_ms", "20"),
             ("behavior", "long_press_time", "2.0"),
             ("behavior", "hold_tolerance", "30"),
             ("behavior", "focus_check_interval", "0.25"),
-            ("audio", "prevent_dropout", "false"),
             ("ui", "show_tray", "true"),
         }
         for section, key, val in defaults:
@@ -190,7 +194,8 @@ class Config:
         self.cp.set(section, key, str(value))
 
     def emu_path(self, key):
-        return self.get("emulators", f"{key}_path", fallback="")
+        raw = self.get("emulators", f"{key}_path", fallback="")
+        return os.path.expanduser(raw) if raw else ""
 
     def set_emu_path(self, key, path):
         self.set("emulators", f"{key}_path", path)
@@ -198,10 +203,6 @@ class Config:
     @property
     def show_tray(self):
         return self.getbool("ui", "show_tray", fallback=True)
-
-    @property
-    def prevent_dropout(self):
-        return self.getbool("audio", "prevent_dropout", fallback=False)
 
     def launch_section(self, key):
         return f"launch.{key}"
@@ -245,22 +246,71 @@ def build_launch_cmd(config, emu):
     screen = config.get_screen_string(key)
     if screen:
         parts.extend(["--screen", screen])
-    return " ".join(parts)
+    return shlex.join(parts)
 
 
 # ── Emulator process ────────────────────────────────────────────────
+
+WINDOW_TO_KEY = {e["window"]: e["key"] for e in EMULATORS}
+
+
+def find_external_emulator():
+    """Return the key of an emulator whose wrapper is running, or None.
+
+    Scans /proc for emu_wrapper.sh / emu-wrapper command lines.  This
+    catches sessions launched by kiosk-manager at boot or by a previous
+    tray instance, which this process has no handle on.  Without it the
+    menu would offer a second launch and two shims would fight over the
+    touchscreen grab.
+    """
+    for pid_dir in glob.glob("/proc/[0-9]*"):
+        try:
+            with open(os.path.join(pid_dir, "cmdline"), "rb") as fh:
+                argv = [a.decode(errors="replace")
+                        for a in fh.read().split(b"\0") if a]
+        except OSError:
+            continue
+        if len(argv) < 2:
+            continue
+        if not any(a.endswith(("emu_wrapper.sh", "emu-wrapper"))
+                   for a in argv[:2]):
+            continue
+        try:
+            name = argv[argv.index("--window-name") + 1]
+        except (ValueError, IndexError):
+            continue
+        key = WINDOW_TO_KEY.get(name)
+        if key:
+            return key
+    return None
+
 
 class EmulatorProcess:
     def __init__(self):
         self.proc = None
         self.running_key = None
+        self.external_key = None
 
     @property
     def is_running(self):
         return self.proc is not None and self.proc.poll() is None
 
-    def launch(self, config, emu):
+    def refresh_external(self):
+        """Update external_key; returns True if it changed."""
+        new = find_external_emulator()
+        changed = new != self.external_key
+        self.external_key = new
+        return changed
+
+    @property
+    def active_key(self):
+        """Key of whatever is running, ours or not."""
         if self.is_running:
+            return self.running_key
+        return self.external_key
+
+    def launch(self, config, emu):
+        if self.is_running or self.external_key:
             return False
         key = emu["key"]
         binary = config.emu_path(key)
@@ -407,12 +457,13 @@ class SettingsWindow:
             current_res = config.get(
                 sect, "screen_res", fallback="1024x768"
             )
-            active_idx = 0
-            for i, res in enumerate(SCREEN_RESOLUTIONS):
+            choices = list(SCREEN_RESOLUTIONS)
+            if current_res not in choices:
+                # Seeded from the emulator's prefs; keep it selectable
+                choices.insert(0, current_res)
+            for res in choices:
                 res_combo.append_text(res)
-                if res == current_res:
-                    active_idx = i
-            res_combo.set_active(active_idx)
+            res_combo.set_active(choices.index(current_res))
             self.res_combos[emu["key"]] = res_combo
             opt_box.pack_end(res_combo, False, False, 0)
 
@@ -435,13 +486,13 @@ class SettingsWindow:
         touch_page.set_margin_top(8)
         touch_page.set_margin_bottom(8)
 
-        self.click_delay = self._setting_row(
+        self.touchdown_hold = self._setting_row(
             touch_page,
-            "Tap accuracy delay",
-            "Pauses briefly after fast finger moves\n"
-            "to prevent clicking at the wrong spot",
-            config.getint("behavior", "click_delay_ms", fallback=100),
-            10, 500, 10, 0, "ms",
+            "Touch-down hold",
+            "Gap between moving the pointer and pressing\n"
+            "the button, so the tap lands where you touched",
+            config.getint("behavior", "touchdown_hold_ms", fallback=20),
+            0, 100, 5, 0, "ms",
         )
         self.long_press = self._setting_row(
             touch_page,
@@ -621,9 +672,30 @@ class SettingsWindow:
         parent.pack_start(Gtk.Separator(), False, False, 0)
         return spin
 
+    def _later(self, delay_ms, fn):
+        """One-shot timeout that is cancelled if the window closes first.
+        Without this, a callback can fire on a destroyed widget."""
+        if not hasattr(self, "_pending"):
+            self._pending = set()
+            self.win.connect("destroy", self._cancel_pending)
+
+        def wrapped():
+            self._pending.discard(tag_holder[0])
+            fn()
+            return False
+
+        tag_holder = [None]
+        tag_holder[0] = GLib.timeout_add(delay_ms, wrapped)
+        self._pending.add(tag_holder[0])
+
+    def _cancel_pending(self, *_):
+        for tag in list(getattr(self, "_pending", ())):
+            GLib.source_remove(tag)
+        self._pending = set()
+
     def _show_status(self, text, timeout_ms=2000):
         self._status_label.set_text(text)
-        GLib.timeout_add(timeout_ms, lambda: self._status_label.set_text(""))
+        self._later(timeout_ms, lambda: self._status_label.set_text(""))
 
     def _on_browse(self, button, entry):
         dialog = Gtk.FileChooserDialog(
@@ -669,7 +741,7 @@ class SettingsWindow:
         clipboard.store()
         orig = button.get_label()
         button.set_label("Copied!")
-        GLib.timeout_add(1500, lambda: button.set_label(orig))
+        self._later(1500, lambda: button.set_label(orig))
 
     def _collect_values(self):
         """Read all widget values into config without saving."""
@@ -692,8 +764,8 @@ class SettingsWindow:
                 self.res_combos[key].get_active_text() or "1024x768"
             )
         self.config.set(
-            "behavior", "click_delay_ms",
-            int(self.click_delay.get_value())
+            "behavior", "touchdown_hold_ms",
+            int(self.touchdown_hold.get_value())
         )
         self.config.set(
             "behavior", "long_press_time",
@@ -729,6 +801,7 @@ class EmulatorManagerApp:
         self._poll_tag = None
         self._settings_win = None
 
+        self.emu.refresh_external()   # kiosk-manager may already have one up
         self._build_indicator()
         self._build_menu()
         self._start_poll()
@@ -751,25 +824,15 @@ class EmulatorManagerApp:
         self.menu = Gtk.Menu()
         self.menu_items = {}
 
+        # Plain-label items only: the tray menu is exported over
+        # StatusNotifier/dbusmenu, which carries label, icon, sensitivity
+        # and toggle state — not arbitrary child widgets.  Status text
+        # goes into the label itself so every panel renders it.
         for emu in EMULATORS:
-            item = Gtk.MenuItem()
-            hbox = Gtk.Box(
-                orientation=Gtk.Orientation.HORIZONTAL, spacing=8
-            )
-            name_label = Gtk.Label(label=emu["name"])
-            name_label.set_xalign(0)
-            hbox.pack_start(name_label, True, True, 0)
-            status_label = Gtk.Label()
-            status_label.set_xalign(1)
-            hbox.pack_end(status_label, False, False, 0)
-            item.add(hbox)
+            item = Gtk.MenuItem(label=emu["name"])
             item.connect("activate", self._on_launch, emu)
             self.menu.append(item)
-            self.menu_items[emu["key"]] = {
-                "item": item,
-                "name_label": name_label,
-                "status_label": status_label,
-            }
+            self.menu_items[emu["key"]] = item
 
         self.menu.append(Gtk.SeparatorMenuItem())
 
@@ -795,37 +858,28 @@ class EmulatorManagerApp:
         self._update_menu_state()
 
     def _update_menu_state(self):
-        running = self.emu.is_running
+        active = self.emu.active_key
         for emu in EMULATORS:
-            widgets = self.menu_items[emu["key"]]
-            item = widgets["item"]
-            status_label = widgets["status_label"]
+            item = self.menu_items[emu["key"]]
             path = self.config.emu_path(emu["key"])
-            path_exists = path and os.path.isfile(path)
+            path_exists = bool(path) and os.path.isfile(path)
 
-            if running and self.emu.running_key == emu["key"]:
-                status_label.set_markup(
-                    '<span size="small" foreground="#639922">'
-                    "\u25cf Running</span>"
-                )
+            if active == emu["key"]:
+                item.set_label(f"{emu['name']} \u2014 Running")
                 item.set_sensitive(False)
-            elif running:
-                status_label.set_text("")
+            elif active:
+                item.set_label(emu["name"])
                 item.set_sensitive(False)
             elif not path_exists:
-                status_label.set_markup(
-                    '<span size="small" foreground="#BA7517">'
-                    "Not found</span>"
-                )
+                item.set_label(f"{emu['name']} (not found)")
                 item.set_sensitive(False)
             else:
-                status_label.set_text("")
+                item.set_label(emu["name"])
                 item.set_sensitive(True)
 
-        if running:
+        if active:
             name = next(
-                (e["name"] for e in EMULATORS
-                 if e["key"] == self.emu.running_key), "?"
+                (e["name"] for e in EMULATORS if e["key"] == active), "?"
             )
             self.status_item.set_label(f"Shim: Active ({name})")
         else:
@@ -837,9 +891,13 @@ class EmulatorManagerApp:
         self._poll_tag = GLib.timeout_add_seconds(2, self._poll_tick)
 
     def _poll_tick(self):
-        if self.emu.running_key is not None:
-            if not self.emu.check():
-                self._update_menu_state()
+        changed = False
+        if self.emu.running_key is not None and not self.emu.check():
+            changed = True
+        if self.emu.refresh_external():
+            changed = True
+        if changed:
+            self._update_menu_state()
         return True
 
     def _on_launch(self, menu_item, emu):
@@ -857,9 +915,13 @@ class EmulatorManagerApp:
             dialog.run()
             dialog.destroy()
             return
+        self.emu.refresh_external()
+        if self.emu.active_key:
+            self._update_menu_state()
+            return
         if self.emu.launch(self.config, emu):
             self._update_menu_state()
-            GLib.timeout_add(500, self._poll_tick)
+            GLib.timeout_add(500, lambda: (self._poll_tick(), False)[1])
 
     def _on_settings(self, _):
         if self._settings_win:
@@ -882,8 +944,9 @@ class EmulatorManagerApp:
             )
             self.indicator.set_status(status)
         self._update_menu_state()
+        # The shim's process name is "python3"; match on its cmdline.
         subprocess.run(
-            ["killall", "-HUP", "touch_shim.py"],
+            ["pkill", "-HUP", "-f", "touch_shim.py"],
             capture_output=True,
         )
 

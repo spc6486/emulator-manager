@@ -27,12 +27,14 @@ from evdev import InputDevice, ecodes
 
 DEFAULT_DEVICE = ""
 DEFAULT_UDEV_RULE = "/etc/udev/rules.d/99-touchscreen-calibration.rules"
-DEFAULT_SCREEN_W = 1024
+DEFAULT_SCREEN_W = 1024          # used only if auto-detect fails
 DEFAULT_SCREEN_H = 768
-DEFAULT_CLICK_DELAY_MS = 100
+DEFAULT_ROTATION = "auto"        # auto | 0 | 90 | 180 | 270
+DEFAULT_TOUCHDOWN_HOLD_MS = 20
 DEFAULT_LONG_PRESS_TIME = 2.0
 DEFAULT_HOLD_TOLERANCE = 30
 DEFAULT_FOCUS_INTERVAL = 0.25
+IDLE_BRIDGE_PIDFILE_NAME = "emulator-manager-idle.pid"
 
 # Identity matrix (no transformation)
 IDENTITY_MATRIX = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0]
@@ -48,7 +50,8 @@ class Config:
         self.udev_rule_path = DEFAULT_UDEV_RULE
         self.screen_w = DEFAULT_SCREEN_W
         self.screen_h = DEFAULT_SCREEN_H
-        self.click_delay_ms = DEFAULT_CLICK_DELAY_MS
+        self.rotation = 0
+        self.touchdown_hold_ms = DEFAULT_TOUCHDOWN_HOLD_MS
         self.long_press_time = DEFAULT_LONG_PRESS_TIME
         self.hold_tolerance = DEFAULT_HOLD_TOLERANCE
         self.focus_interval = DEFAULT_FOCUS_INTERVAL
@@ -68,15 +71,22 @@ class Config:
                 dev, "calibration_rule", fallback=self.udev_rule_path
             )
 
+        # Screen geometry: what XTEST coordinates are measured in.
+        # "auto" asks the X server; explicit integers override.
         scr = "screen"
-        if cp.has_section(scr):
-            self.screen_w = cp.getint(scr, "width", fallback=self.screen_w)
-            self.screen_h = cp.getint(scr, "height", fallback=self.screen_h)
+        w_raw = cp.get(scr, "width", fallback="auto") if cp.has_section(scr) else "auto"
+        h_raw = cp.get(scr, "height", fallback="auto") if cp.has_section(scr) else "auto"
+        rot_raw = (
+            cp.get(scr, "rotation", fallback=DEFAULT_ROTATION)
+            if cp.has_section(scr) else DEFAULT_ROTATION
+        )
+        self.screen_w, self.screen_h = resolve_screen_geometry(w_raw, h_raw)
+        self.rotation = resolve_rotation(rot_raw)
 
         beh = "behavior"
         if cp.has_section(beh):
-            self.click_delay_ms = cp.getint(
-                beh, "click_delay_ms", fallback=self.click_delay_ms
+            self.touchdown_hold_ms = cp.getint(
+                beh, "touchdown_hold_ms", fallback=self.touchdown_hold_ms
             )
             self.long_press_time = cp.getfloat(
                 beh, "long_press_time", fallback=self.long_press_time
@@ -91,6 +101,109 @@ class Config:
         # Read calibration matrix from display-calibrator's udev rule
         self.matrix = read_calibration_matrix(self.udev_rule_path)
         return self
+
+
+# ── Screen geometry / rotation detection ────────────────────────────
+
+def resolve_screen_geometry(w_raw, h_raw):
+    """Return (width, height) in X screen pixels.
+
+    Explicit integers in config win.  Otherwise ask the X server, which
+    is authoritative because XTEST coordinates are in its space.
+    """
+    try:
+        if str(w_raw).strip().lower() != "auto" and str(h_raw).strip().lower() != "auto":
+            return int(w_raw), int(h_raw)
+    except ValueError:
+        pass
+    try:
+        out = subprocess.run(
+            ["xdotool", "getdisplaygeometry"],
+            capture_output=True, text=True, timeout=3,
+        )
+        parts = out.stdout.split()
+        if out.returncode == 0 and len(parts) == 2:
+            w, h = int(parts[0]), int(parts[1])
+            print(f"[shim] Screen geometry from X server: {w}x{h}", flush=True)
+            return w, h
+    except (subprocess.SubprocessError, ValueError, OSError):
+        pass
+    print(
+        f"[shim] Screen geometry auto-detect failed, using "
+        f"{DEFAULT_SCREEN_W}x{DEFAULT_SCREEN_H}",
+        flush=True,
+    )
+    return DEFAULT_SCREEN_W, DEFAULT_SCREEN_H
+
+
+def resolve_rotation(raw):
+    """Return the display rotation in degrees: 0, 90, 180 or 270.
+
+    The calibration matrix maps raw touch into the compositor's touch
+    space; XTEST wants post-rotation screen space.  On a rotated output
+    those differ by the output transform, so we must apply it here.
+    "auto" reads it from wlr-randr (wlroots compositors) or xrandr.
+    """
+    raw = str(raw).strip().lower()
+    if raw != "auto":
+        try:
+            val = int(raw) % 360
+            if val in (0, 90, 180, 270):
+                return val
+        except ValueError:
+            pass
+        print(f"[shim] Invalid rotation '{raw}', using 0", flush=True)
+        return 0
+
+    # wlroots: "Transform: 180" under an enabled output block
+    try:
+        out = subprocess.run(
+            ["wlr-randr"], capture_output=True, text=True, timeout=3,
+        )
+        if out.returncode == 0:
+            m = re.search(r"^\s*Transform:\s*(\S+)", out.stdout, re.MULTILINE)
+            if m:
+                token = m.group(1).lower()
+                table = {
+                    "normal": 0, "0": 0, "90": 90, "180": 180, "270": 270,
+                    "flipped": 0, "flipped-90": 90,
+                    "flipped-180": 180, "flipped-270": 270,
+                }
+                if token in table:
+                    print(
+                        f"[shim] Rotation from wlr-randr: {table[token]}",
+                        flush=True,
+                    )
+                    return table[token]
+    except (subprocess.SubprocessError, OSError):
+        pass
+
+    # X11 sessions: "HDMI-1 connected primary 1024x768+0+0 inverted (..."
+    try:
+        out = subprocess.run(
+            ["xrandr", "--query"], capture_output=True, text=True, timeout=3,
+        )
+        if out.returncode == 0:
+            m = re.search(
+                r"^\S+ connected .*?\d+x\d+\+\d+\+\d+ (normal|left|right|inverted)",
+                out.stdout, re.MULTILINE,
+            )
+            if m:
+                table = {"normal": 0, "left": 90, "inverted": 180, "right": 270}
+                print(
+                    f"[shim] Rotation from xrandr: {table[m.group(1)]}",
+                    flush=True,
+                )
+                return table[m.group(1)]
+    except (subprocess.SubprocessError, OSError):
+        pass
+
+    print(
+        "[shim] Rotation auto-detect failed, using 0 — set "
+        "[screen] rotation in config.ini if touch is mirrored",
+        flush=True,
+    )
+    return 0
 
 
 # ── Calibration matrix ──────────────────────────────────────────────
@@ -125,13 +238,18 @@ def read_calibration_matrix(rule_path):
 
 # ── Coordinate transform ───────────────────────────────────────────
 
-def transform(raw_x, raw_y, abs_x_range, abs_y_range, matrix, scr_w, scr_h):
-    """Apply the calibration matrix to raw evdev coordinates.
+def transform(raw_x, raw_y, abs_x_range, abs_y_range, matrix, scr_w, scr_h,
+              rotation=0):
+    """Map raw evdev coordinates to X screen pixels.
 
-    This replicates what libinput does internally:
       1. Normalize raw value into 0‑1 using the device's ABS range
-      2. Multiply by the 3×2 calibration matrix
-      3. Scale to screen pixel coordinates
+      2. Multiply by the 3×2 libinput calibration matrix
+      3. Apply the output rotation (matrix output is in the compositor's
+         touch space; XTEST is in post-rotation screen space)
+      4. Clamp and scale to screen pixels
+
+    Rotations 0 and 180 are verified on hardware.  90/270 follow the
+    wl_output convention (counter-clockwise) but are untested here.
     """
     # Normalize
     x_span = abs_x_range[1] - abs_x_range[0]
@@ -145,9 +263,13 @@ def transform(raw_x, raw_y, abs_x_range, abs_y_range, matrix, scr_w, scr_h):
     cal_x = matrix[0] * norm_x + matrix[1] * norm_y + matrix[2]
     cal_y = matrix[3] * norm_x + matrix[4] * norm_y + matrix[5]
 
-    # Undo 180° rotation (matrix is pre-rotation, xdotool is post-rotation)
-    cal_x = 1.0 - cal_x
-    cal_y = 1.0 - cal_y
+    # Output rotation
+    if rotation == 180:
+        cal_x, cal_y = 1.0 - cal_x, 1.0 - cal_y
+    elif rotation == 90:
+        cal_x, cal_y = cal_y, 1.0 - cal_x
+    elif rotation == 270:
+        cal_x, cal_y = 1.0 - cal_y, cal_x
 
     # Clamp and scale
     cal_x = max(0.0, min(1.0, cal_x))
@@ -269,7 +391,9 @@ def run(cfg, window_name):
         f"[shim] Device: {ts.name}",
         f"\n[shim] ABS X: {abs_x_range[0]}..{abs_x_range[1]}",
         f"  ABS Y: {abs_y_range[0]}..{abs_y_range[1]}",
-        f"\n[shim] Screen: {cfg.screen_w}x{cfg.screen_h}",
+        f"\n[shim] Screen: {cfg.screen_w}x{cfg.screen_h}"
+        f"  rotation {cfg.rotation}°",
+        f"\n[shim] Touch-down hold: {cfg.touchdown_hold_ms} ms",
         f"\n[shim] Window: {window_name}",
         flush=True,
     )
@@ -320,28 +444,57 @@ def run(cfg, window_name):
     # ── Idle reset: signal idle-bridge to inject an event ──
     # idle-bridge.py holds a UInput device open. On SIGUSR1 it injects
     # a no-op event that brightness-control sees, resetting idle timer.
-    idle_bridge_pid = None
-    try:
-        pid_str = open("/tmp/emulator-manager-idle.pid").read().strip()
-        idle_bridge_pid = int(pid_str)
-        os.kill(idle_bridge_pid, 0)  # verify it's alive
+    #
+    # SIGUSR1's default disposition is "terminate", so we never signal a
+    # PID without first confirming it is actually idle-bridge — a stale
+    # pidfile plus PID reuse would otherwise kill an unrelated process.
+    runtime_dir = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
+    idle_pidfile = os.path.join(runtime_dir, IDLE_BRIDGE_PIDFILE_NAME)
+    idle_state = {"pid": None, "warned": False}
+
+    def _is_idle_bridge(pid):
+        try:
+            with open(f"/proc/{pid}/cmdline", "rb") as fh:
+                return b"idle-bridge" in fh.read()
+        except OSError:
+            return False
+
+    def _lookup_idle_bridge():
+        try:
+            with open(idle_pidfile) as fh:
+                pid = int(fh.read().strip())
+        except (OSError, ValueError):
+            return None
+        return pid if _is_idle_bridge(pid) else None
+
+    idle_state["pid"] = _lookup_idle_bridge()
+    if idle_state["pid"]:
         print(
-            f"[shim] Idle reset via idle-bridge (pid {idle_bridge_pid})",
+            f"[shim] Idle reset via idle-bridge (pid {idle_state['pid']})",
             flush=True,
         )
-    except (OSError, ValueError, FileNotFoundError):
-        idle_bridge_pid = None
+    else:
+        idle_state["warned"] = True
         print("[shim] Warning: idle-bridge not running — "
               "backlight may dim during use", flush=True)
 
     def poke_idle():
-        """Signal idle-bridge to inject an input event."""
-        if idle_bridge_pid is None:
-            return
+        """Signal idle-bridge to inject an input event (self-healing)."""
+        pid = idle_state["pid"]
+        if pid is None or not _is_idle_bridge(pid):
+            # idle-bridge may have been restarted; re-read its pidfile
+            pid = _lookup_idle_bridge()
+            idle_state["pid"] = pid
+            if pid is None:
+                if not idle_state["warned"]:
+                    idle_state["warned"] = True
+                    print("[shim] idle-bridge not available", flush=True)
+                return
+            idle_state["warned"] = False
         try:
-            os.kill(idle_bridge_pid, signal.SIGUSR1)
+            os.kill(pid, signal.SIGUSR1)
         except OSError:
-            pass
+            idle_state["pid"] = None
 
     print("[shim] Running — waiting for focus", flush=True)
 
@@ -388,7 +541,7 @@ def run(cfg, window_name):
                         sx, sy = transform(
                             cur_x, cur_y,
                             abs_x_range, abs_y_range,
-                            cfg.matrix, cfg.screen_w, cfg.screen_h,
+                            cfg.matrix, cfg.screen_w, cfg.screen_h, cfg.rotation,
                         )
                         mouse_move(sx, sy)
                         screen_x, screen_y = sx, sy
@@ -409,12 +562,12 @@ def run(cfg, window_name):
                         screen_x, screen_y = transform(
                             cur_x, cur_y,
                             abs_x_range, abs_y_range,
-                            cfg.matrix, cfg.screen_w, cfg.screen_h,
+                            cfg.matrix, cfg.screen_w, cfg.screen_h, cfg.rotation,
                         )
 
                         # Move pointer first, then press
                         mouse_move(screen_x, screen_y)
-                        time.sleep(0.02)
+                        time.sleep(cfg.touchdown_hold_ms / 1000.0)
                         mouse_down()
 
                         touch_down = True
