@@ -369,23 +369,33 @@ def run(cfg, window_name):
         print("[shim] No touchscreen found", file=sys.stderr)
         sys.exit(1)
 
-    # Read ABS ranges from the device itself
+    # ── Which axes to follow ──
+    # If the device reports legacy ABS_X/ABS_Y, use only those: the kernel's
+    # MT pointer emulation already synthesizes them (plus BTN_TOUCH) from the
+    # oldest live contact, which is exactly the single-contact tracking we
+    # want.  Only fall back to ABS_MT_* slot tracking when legacy axes are
+    # absent.  This also stops a second finger from corrupting the position.
+    dev_caps = ts.capabilities(absinfo=False).get(ecodes.EV_ABS, [])
+    use_legacy = ecodes.ABS_X in dev_caps and ecodes.ABS_Y in dev_caps
+    if use_legacy:
+        code_x, code_y = ecodes.ABS_X, ecodes.ABS_Y
+    else:
+        code_x, code_y = ecodes.ABS_MT_POSITION_X, ecodes.ABS_MT_POSITION_Y
     try:
-        abs_x = ts.absinfo(ecodes.ABS_X)
-        abs_y = ts.absinfo(ecodes.ABS_Y)
+        abs_x = ts.absinfo(code_x)
+        abs_y = ts.absinfo(code_y)
         abs_x_range = (abs_x.min, abs_x.max)
         abs_y_range = (abs_y.min, abs_y.max)
     except Exception:
-        # Fallback: try multitouch axes
-        try:
-            abs_x = ts.absinfo(ecodes.ABS_MT_POSITION_X)
-            abs_y = ts.absinfo(ecodes.ABS_MT_POSITION_Y)
-            abs_x_range = (abs_x.min, abs_x.max)
-            abs_y_range = (abs_y.min, abs_y.max)
-        except Exception:
-            print("[shim] Cannot read ABS range, using 0-1023/0-767", flush=True)
-            abs_x_range = (0, 1023)
-            abs_y_range = (0, 767)
+        print("[shim] Cannot read ABS range, using 0-1023/0-767", flush=True)
+        abs_x_range = (0, 1023)
+        abs_y_range = (0, 767)
+    print(
+        "[shim] Axis source: "
+        + ("ABS_X/ABS_Y (kernel pointer emulation)" if use_legacy
+           else "ABS_MT_POSITION_* (slot tracking)"),
+        flush=True,
+    )
 
     print(
         f"[shim] Device: {ts.name}",
@@ -420,6 +430,13 @@ def run(cfg, window_name):
     touch_start_y = None
     max_movement = 0
     last_focus_check = 0.0
+    # Frame assembly (evdev delivers a frame as N events + SYN_REPORT)
+    frame_moved = False        # a coordinate changed in this frame
+    pending_touch = None       # 1 / 0 / None: BTN_TOUCH seen this frame
+    dropped = False            # SYN_DROPPED seen; resync at next SYN_REPORT
+    # MT slot tracking (only when use_legacy is False)
+    mt_slot = 0                # slot the next ABS_MT_* events refer to
+    mt_tracked = None          # slot we are following, or None
 
     def do_grab():
         nonlocal grabbed
@@ -529,62 +546,56 @@ def run(cfg, window_name):
                 continue
 
             for ev in ts.read():
-                # Track absolute position (always, for readiness)
-                if ev.type == ecodes.EV_ABS:
-                    if ev.code in (ecodes.ABS_MT_POSITION_X, ecodes.ABS_X):
-                        cur_x = ev.value
-                    elif ev.code in (ecodes.ABS_MT_POSITION_Y, ecodes.ABS_Y):
-                        cur_y = ev.value
+                # ═══ SYN: frame boundaries and overflow ═══
+                if ev.type == ecodes.EV_SYN:
+                    if ev.code == ecodes.SYN_DROPPED:
+                        # Kernel buffer overflowed; what follows until the
+                        # next SYN_REPORT is partial.  Resync there.
+                        dropped = True
+                        frame_moved = False
+                        pending_touch = None
+                        continue
+                    if ev.code != ecodes.SYN_REPORT:
+                        continue
 
-                    # Live pointer tracking during drag (only when grabbed)
-                    if grabbed and touch_down and button_pressed:
-                        sx, sy = transform(
-                            cur_x, cur_y,
-                            abs_x_range, abs_y_range,
-                            cfg.matrix, cfg.screen_w, cfg.screen_h, cfg.rotation,
-                        )
-                        mouse_move(sx, sy)
-                        screen_x, screen_y = sx, sy
+                    if dropped:
+                        dropped = False
+                        try:
+                            cur_x = ts.absinfo(code_x).value
+                            cur_y = ts.absinfo(code_y).value
+                            down_now = ecodes.BTN_TOUCH in ts.active_keys()
+                        except Exception:
+                            down_now = touch_down
+                        print("[shim] SYN_DROPPED — resynced from device",
+                              flush=True)
+                        frame_moved = True
+                        if down_now != touch_down:
+                            pending_touch = 1 if down_now else 0
 
-                        # Track movement for long-press detection
-                        if touch_start_x is not None:
-                            dx = abs(screen_x - touch_start_x)
-                            dy = abs(screen_y - touch_start_y)
-                            max_movement = max(max_movement, dx + dy)
-
-                # Handle touch events (only when grabbed)
-                elif (
-                    grabbed
-                    and ev.type == ecodes.EV_KEY
-                    and ev.code == ecodes.BTN_TOUCH
-                ):
-                    if ev.value == 1:  # ── Touch down ──
+                    # ── Touch down: act on the frame's final position ──
+                    if pending_touch == 1 and grabbed and not touch_down:
                         screen_x, screen_y = transform(
-                            cur_x, cur_y,
-                            abs_x_range, abs_y_range,
-                            cfg.matrix, cfg.screen_w, cfg.screen_h, cfg.rotation,
+                            cur_x, cur_y, abs_x_range, abs_y_range,
+                            cfg.matrix, cfg.screen_w, cfg.screen_h,
+                            cfg.rotation,
                         )
-
-                        # Move pointer first, then press
+                        # Move first, hold, then press: keeps the press in
+                        # a later 60 Hz emulator drain than the move.
                         mouse_move(screen_x, screen_y)
                         time.sleep(cfg.touchdown_hold_ms / 1000.0)
                         mouse_down()
-
                         touch_down = True
                         button_pressed = True
                         touch_start_time = time.monotonic()
                         touch_start_x = screen_x
                         touch_start_y = screen_y
                         max_movement = 0
-
-                        # Reset idle timer for evdev-based detectors
                         poke_idle()
 
-                    elif ev.value == 0:  # ── Touch up ──
+                    # ── Touch up ──
+                    elif pending_touch == 0 and touch_down:
                         if button_pressed:
                             mouse_up()
-
-                            # Long-press detection → double-click
                             if touch_start_time is not None:
                                 held = time.monotonic() - touch_start_time
                                 if (
@@ -598,13 +609,73 @@ def run(cfg, window_name):
                                         f"({held:.1f}s) → double-click",
                                         flush=True,
                                     )
-
                             button_pressed = False
                         touch_down = False
                         touch_start_time = None
                         touch_start_x = None
                         touch_start_y = None
                         max_movement = 0
+
+                    # ── Motion: one whole position per frame ──
+                    elif frame_moved and grabbed and touch_down and button_pressed:
+                        sx, sy = transform(
+                            cur_x, cur_y, abs_x_range, abs_y_range,
+                            cfg.matrix, cfg.screen_w, cfg.screen_h,
+                            cfg.rotation,
+                        )
+                        if (sx, sy) != (screen_x, screen_y):
+                            mouse_move(sx, sy)
+                            screen_x, screen_y = sx, sy
+                            if touch_start_x is not None:
+                                dx = abs(screen_x - touch_start_x)
+                                dy = abs(screen_y - touch_start_y)
+                                max_movement = max(max_movement, dx + dy)
+
+                    frame_moved = False
+                    pending_touch = None
+                    continue
+
+                if dropped:
+                    continue   # ignore partial data until SYN_REPORT
+
+                # ═══ ABS: accumulate; never emit here ═══
+                if ev.type == ecodes.EV_ABS:
+                    if use_legacy:
+                        if ev.code == code_x:
+                            if ev.value != cur_x:
+                                cur_x = ev.value
+                                frame_moved = True
+                        elif ev.code == code_y:
+                            if ev.value != cur_y:
+                                cur_y = ev.value
+                                frame_moved = True
+                        # ABS_MT_* ignored: the kernel already folded the
+                        # oldest contact into ABS_X/ABS_Y for us.
+                    else:
+                        if ev.code == ecodes.ABS_MT_SLOT:
+                            mt_slot = ev.value
+                        elif ev.code == ecodes.ABS_MT_TRACKING_ID:
+                            if ev.value >= 0 and mt_tracked is None:
+                                mt_tracked = mt_slot      # first contact
+                                pending_touch = 1
+                            elif ev.value < 0 and mt_slot == mt_tracked:
+                                mt_tracked = None
+                                pending_touch = 0
+                        elif mt_slot == mt_tracked:
+                            if ev.code == code_x and ev.value != cur_x:
+                                cur_x = ev.value
+                                frame_moved = True
+                            elif ev.code == code_y and ev.value != cur_y:
+                                cur_y = ev.value
+                                frame_moved = True
+
+                # ═══ BTN_TOUCH: note it; act at SYN_REPORT ═══
+                elif (
+                    use_legacy
+                    and ev.type == ecodes.EV_KEY
+                    and ev.code == ecodes.BTN_TOUCH
+                ):
+                    pending_touch = 1 if ev.value else 0
 
     except KeyboardInterrupt:
         print("\n[shim] Interrupted", flush=True)
