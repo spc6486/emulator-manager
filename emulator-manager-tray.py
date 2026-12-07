@@ -14,6 +14,8 @@ import re
 import glob
 import shlex
 
+from command_keymap import command_enabled, set_command_enabled
+
 import gi
 gi.require_version("Gtk", "3.0")
 try:
@@ -381,6 +383,8 @@ class SettingsWindow:
         self.nogui_checks = {}
         self.fullscreen_checks = {}
         self.res_combos = {}
+        self.command_checks = {}
+        self.command_states = {}
 
         for emu in EMULATORS:
             frame = Gtk.Frame()
@@ -471,6 +475,22 @@ class SettingsWindow:
             opt_box.pack_end(res_lbl, False, False, 0)
 
             fbox.pack_start(opt_box, False, False, 0)
+
+            key = emu["key"]
+            command_check = Gtk.CheckButton(label="Use Left Ctrl as Mac Command")
+            command_check.set_tooltip_text(
+                "Map Left Control to Mac Command for this emulator."
+            )
+            try:
+                enabled = command_enabled(EMU_PREFS_PATHS[key], CONFIG_DIR)
+            except OSError as error:
+                command_check.set_sensitive(False)
+                command_check.set_tooltip_text(str(error))
+            else:
+                command_check.set_active(enabled)
+                self.command_checks[key] = command_check
+                self.command_states[key] = enabled
+            fbox.pack_start(command_check, False, False, 0)
 
             frame.add(fbox)
             emu_page.pack_start(frame, False, False, 0)
@@ -784,6 +804,22 @@ class SettingsWindow:
         )
 
     def _on_apply(self, _):
+        changes = {
+            key: check.get_active()
+            for key, check in self.command_checks.items()
+            if check.get_active() != self.command_states[key]
+        }
+        running = find_external_emulator() if changes else None
+        if running in changes:
+            self._show_status("Quit the emulator before changing its Command key.", 5000)
+            return
+        for key, enabled in changes.items():
+            try:
+                set_command_enabled(EMU_PREFS_PATHS[key], CONFIG_DIR, enabled)
+            except (OSError, ValueError) as error:
+                self._show_status(str(error), 8000)
+                return
+            self.command_states[key] = enabled
         self._collect_values()
         self.on_apply_cb()
         self._show_status("Saved")

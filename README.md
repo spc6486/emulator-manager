@@ -45,6 +45,8 @@ Open from the tray icon or from the application menu under Preferences.
 
 Per emulator: binary path (auto-discovered on first run), Open folder button to access the emulator's directory for ROM and prefs editing, Copy launch command for pasting into kiosk-manager or scripts, fullscreen toggle, and resolution dropdown.
 
+**Use Left Ctrl as Mac Command** maps Left Control to Mac Command inside the selected emulator. Quit that emulator before applying the change. It takes effect on its next launch from the tray or Kiosk Manager. Emulator Manager keeps the original keycode file and uses a copy with just that scancode overridden. Switching the option off restores the previous keycode preferences.
+
 ### Touch tab
 
 Adjustable behavior for the touch shim: touch-down hold (the gap between moving the pointer and pressing the button), hold-to-double-click timing, finger wobble allowance, and focus check responsiveness. Also displays the current calibration matrix from [display-calibrator](https://github.com/spc6486/display-calibrator) if installed.
