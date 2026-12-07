@@ -194,7 +194,9 @@ if [[ -n "$SHIM_PID" ]]; then
     WATCHDOG_PID=$!
 fi
 
-wait "$EMU_PID" || true
+emu_status=0
+wait "$EMU_PID" || emu_status=$?
 EMU_PID=""   # already reaped; cleanup must not kill a reused PID
 
-echo "[wrapper] Emulator exited."
+echo "[wrapper] Emulator exited (status $emu_status)."
+exit "$emu_status"
