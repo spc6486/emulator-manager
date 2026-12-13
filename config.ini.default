@@ -51,3 +51,8 @@ focus_check_interval = 0.25
 [ui]
 # Show the tray icon (set to false to hide; reopen from app menu)
 show_tray = true
+
+[audio]
+auto_recover = true
+diagnostics = true
+interval = 5

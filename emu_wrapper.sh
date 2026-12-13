@@ -17,7 +17,8 @@ SHIM="/opt/emulator-manager/touch_shim.py"
 SHIM_PID=""
 EMU_PID=""
 WATCHDOG_PID=""
-KEEPALIVE_PID=""
+AUDIO_PID=""
+AUDIO_DIR=""
 EMU_BINARY=""
 WINDOW_NAME=""
 NOGUI=false
@@ -101,26 +102,6 @@ detect_display() {
 detect_display
 echo "[wrapper] DISPLAY=$DISPLAY WAYLAND_DISPLAY=${WAYLAND_DISPLAY:-<unset>}"
 
-# ── Audio: keepalive stream ──
-# Prevents the vc4-hdmi driver from deadlocking when its PCM stream
-# tears down and fails to restart. Without this, audio dropout causes
-# SheepShaver to freeze entirely. With it, audio may still drop out
-# (a SheepShaver ARM64 bug) but the emulator keeps running.
-# Retries if PipeWire isn't ready yet (common at boot).
-
-for _try in 1 2 3; do
-    pacat --playback --format=s16le --rate=44100 --channels=2 --volume=0 < /dev/zero &
-    KEEPALIVE_PID=$!
-    sleep 0.5
-    if kill -0 "$KEEPALIVE_PID" 2>/dev/null; then
-        echo "[wrapper] Audio keepalive active (pid=$KEEPALIVE_PID)"
-        break
-    fi
-    echo "[wrapper] Audio keepalive failed (attempt $_try), retrying..."
-    KEEPALIVE_PID=""
-    sleep 2
-done
-
 # ── Cleanup on exit ──
 
 cleanup() {
@@ -128,8 +109,13 @@ cleanup() {
     if [[ -n "$WATCHDOG_PID" ]]; then
         kill "$WATCHDOG_PID" 2>/dev/null || true
     fi
-    if [[ -n "$KEEPALIVE_PID" ]]; then
-        kill "$KEEPALIVE_PID" 2>/dev/null || true
+    if [[ -n "$AUDIO_PID" ]]; then
+        kill "$AUDIO_PID" 2>/dev/null || true
+        wait "$AUDIO_PID" 2>/dev/null || true
+    fi
+    if [[ -n "$AUDIO_DIR" ]]; then
+        rm -f -- "$AUDIO_DIR"/{emulator,recover,status.json,status.tmp} || true
+        rmdir -- "$AUDIO_DIR" 2>/dev/null || true
     fi
     if [[ -n "$SHIM_PID" ]]; then
         kill "$SHIM_PID" 2>/dev/null || true
@@ -150,6 +136,17 @@ cleanup() {
     echo "[wrapper] Done."
 }
 trap cleanup EXIT
+trap 'exit 143' TERM
+trap 'exit 130' INT
+
+# Audio is optional. Kiosk Manager must see only the emulator's exit status.
+if AUDIO_DIR=$(mktemp -d "$XDG_RUNTIME_DIR/emu-audio.XXXXXXXX"); then
+    helper=$(dirname "$(readlink -f "$0")")/audio_supervisor.py
+    /usr/bin/python3 "$helper" "$AUDIO_DIR" &
+    AUDIO_PID=$!
+else
+    echo "[wrapper] Audio supervision unavailable" >&2
+fi
 
 # ── Disable screensaver / DPMS while emulator runs ──
 
@@ -178,6 +175,9 @@ EMU_CMD+=("${EMU_ARGS[@]}")
 echo "[wrapper] Starting ${EMU_CMD[*]}"
 "${EMU_CMD[@]}" &
 EMU_PID=$!
+if [[ -n "$AUDIO_DIR" ]]; then
+    echo "$EMU_PID" > "$AUDIO_DIR/emulator" || true
+fi
 
 # ── Watchdog: kill emulator if shim dies (prevents input lockout) ──
 

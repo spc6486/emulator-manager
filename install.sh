@@ -56,7 +56,7 @@ dpkg -s python3-gi &>/dev/null || NEEDED="$NEEDED python3-gi"
 dpkg -s gir1.2-ayatanaappindicator3-0.1 &>/dev/null || NEEDED="$NEEDED gir1.2-ayatanaappindicator3-0.1"
 command -v xdotool &>/dev/null || NEEDED="$NEEDED xdotool"          # XTEST injection, focus, geometry
 command -v xset    &>/dev/null || NEEDED="$NEEDED x11-xserver-utils" # DPMS control in wrapper
-command -v pacat   &>/dev/null || NEEDED="$NEEDED pulseaudio-utils"  # HDMI audio keepalive
+{ command -v pacat && command -v pactl; } &>/dev/null || NEEDED="$NEEDED pulseaudio-utils"  # HDMI audio keepalive
 command -v pkexec  &>/dev/null || NEEDED="$NEEDED policykit-1"       # GUI uninstall prompt
 
 if [[ -n "$NEEDED" ]]; then
@@ -104,6 +104,7 @@ sudo mkdir -p "$INSTALL_DIR"
 sudo cp "$SCRIPT_DIR/touch_shim.py"      "$INSTALL_DIR/"
 sudo cp "$SCRIPT_DIR/idle-bridge.py"     "$INSTALL_DIR/"
 sudo cp "$SCRIPT_DIR/emulator-manager-tray.py" "$INSTALL_DIR/"
+sudo cp "$SCRIPT_DIR/audio_supervisor.py" "$INSTALL_DIR/"
 sudo cp "$SCRIPT_DIR/command_keymap.py"    "$INSTALL_DIR/"
 sudo cp "$SCRIPT_DIR/emu_wrapper.sh"     "$INSTALL_DIR/"
 sudo cp "$SCRIPT_DIR/VERSION"            "$INSTALL_DIR/"

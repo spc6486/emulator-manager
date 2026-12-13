@@ -14,6 +14,8 @@ import re
 import glob
 import shlex
 
+from audio_supervisor import sessions
+
 from command_keymap import command_enabled, set_command_enabled
 
 import gi
@@ -130,12 +132,10 @@ class Config:
         self.save()
 
     def _ensure_sections(self):
-        for section in ("emulators", "behavior", "ui"):
+        for section in ("emulators", "behavior", "ui", "audio"):
             if not self.cp.has_section(section):
                 self.cp.add_section(section)
         # Drop settings from earlier versions that no longer do anything
-        if self.cp.has_section("audio"):
-            self.cp.remove_section("audio")
         if self.cp.has_option("behavior", "click_delay_ms"):
             self.cp.remove_option("behavior", "click_delay_ms")
         for emu in EMULATORS:
@@ -149,6 +149,9 @@ class Config:
                 self.cp.set(sect, "fullscreen",
                             str(fs).lower() if fs is not None else "false")
         defaults = {
+            ("audio", "auto_recover", "true"),
+            ("audio", "diagnostics", "true"),
+            ("audio", "interval", "5"),
             ("behavior", "touchdown_hold_ms", "20"),
             ("behavior", "long_press_time", "2.0"),
             ("behavior", "hold_tolerance", "30"),
@@ -607,23 +610,25 @@ class SettingsWindow:
         audio_page.set_margin_top(8)
         audio_page.set_margin_bottom(8)
 
-        audio_status = Gtk.Label()
-        audio_status.set_markup(
-            '<span foreground="#639922">\u25cf Active</span>'
-        )
-        audio_status.set_xalign(0)
-        audio_page.pack_start(audio_status, False, False, 0)
-
-        audio_hint = Gtk.Label()
-        audio_hint.set_markup(
-            '<span size="x-small" foreground="gray">'
-            "A silent audio keepalive stream runs alongside the\n"
-            "emulator to prevent the vc4-hdmi driver from\n"
-            "deadlocking. SDL uses the native PipeWire backend.\n\n"
-            "This is always active — no configuration needed.</span>"
-        )
-        audio_hint.set_xalign(0)
-        audio_page.pack_start(audio_hint, False, False, 0)
+        self.audio_status = Gtk.Label(xalign=0)
+        self.audio_status.set_line_wrap(True)
+        self.audio_status.set_max_width_chars(48)
+        audio_page.pack_start(self.audio_status, False, False, 4)
+        self.recover = Gtk.Button(label="Recover Audio")
+        self.recover.set_tooltip_text(
+            "Restart the keepalive and route this emulator to the default output")
+        self.recover.connect("clicked", self._recover_audio)
+        audio_page.pack_start(self.recover, False, False, 4)
+        self.auto_audio = Gtk.CheckButton(label="Automatically recover the audio connection")
+        self.auto_audio.set_active(config.getbool("audio", "auto_recover"))
+        self.audio_history = Gtk.CheckButton(label="Keep the last 40 audio events this session")
+        self.audio_history.set_active(config.getbool("audio", "diagnostics"))
+        for check in (self.auto_audio, self.audio_history):
+            audio_page.pack_start(check, False, False, 0)
+        self.audio_interval = self._setting_row(
+            audio_page, "Check interval", "Audio status and recovery checks",
+            config.getint("audio", "interval", 5), 2, 30, 1, 0, "sec")
+        self._refresh_audio()
 
         notebook.append_page(audio_page, Gtk.Label(label="Audio"))
 
@@ -652,6 +657,31 @@ class SettingsWindow:
         outer.pack_end(bottom, False, False, 0)
 
         self.win.show_all()
+
+    def _refresh_audio(self):
+        active = list(sessions())
+        self.recover.set_sensitive(len(active) == 1)
+        if len(active) == 1:
+            folder, state = active[0]
+            self.audio_status.set_text(
+                f"Keepalive   {state['keepalive']}   ·   Starts   {state['starts']}\n"
+                f"Emulator   {state['stream']}\nOutput   {state['output']}")
+            self.audio_status.set_tooltip_text(str(folder / "status.json"))
+        else:
+            self.audio_status.set_text("Multiple sessions" if active else "No active audio monitor")
+            self.audio_status.set_tooltip_text(None)
+        self._later(1500, self._refresh_audio)
+
+    def _recover_audio(self, _):
+        active = list(sessions())
+        if len(active) == 1:
+            try:
+                (active[0][0] / "recover").touch()
+                self._show_status("Audio recovery requested")
+                return
+            except OSError:
+                pass
+        self._show_status("Audio monitor unavailable")
 
     def _setting_row(self, parent, title, hint, value,
                      lo, hi, step, digits, unit):
@@ -764,6 +794,9 @@ class SettingsWindow:
         self._later(1500, lambda: button.set_label(orig))
 
     def _collect_values(self):
+        self.config.set("audio", "auto_recover", self.auto_audio.get_active())
+        self.config.set("audio", "diagnostics", self.audio_history.get_active())
+        self.config.set("audio", "interval", self.audio_interval.get_value_as_int())
         """Read all widget values into config without saving."""
         for emu in EMULATORS:
             key = emu["key"]
