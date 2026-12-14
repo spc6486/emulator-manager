@@ -15,6 +15,7 @@ import traceback
 from pathlib import Path
 
 HOME = Path.home()
+BASILISK_SDL2 = "2097749166980585a90816562e544b81be7bd7bece74ea7f9dcc49f1304b54dd"
 PROFILES = {
     "sheepshaver": (
         "sheepshaver_path",
@@ -299,7 +300,7 @@ class Session:
         self.mix = None
         self.probe = 0
         self.addr = {}
-        if self.build == BUILD:
+        if self.build == BUILD or (NAME == "basiliskii" and self.build == BASILISK_SDL2):
             # SheepShaver is PIE. Basilisk II uses absolute ELF symbol addresses.
             base = (
                 int((p / "maps").read_text().split("-")[0], 16)
@@ -357,14 +358,14 @@ class Session:
                     or not sym("speaker_volume")
                 ),
             )
-            if NAME == "sheepshaver":
+            if NAME == "sheepshaver" or self.build == BASILISK_SDL2:
                 s.update(
                     callback=sym("audio_wait_start"),
                     waiting=sym("audio_callback_waiting", 1),
                     underruns=sym("audio_underrun_count"),
                     stopping=sym("audio_stopping", 1),
                 )
-            else:
+            if NAME == "basiliskii":
                 s.update(audio_irq=bool(irq & 16), audio_open=sym("audio_open", 1))
             ad = sym("audio_data")
             if ram and ad and s["sources"]:
