@@ -16,6 +16,8 @@ A system tray launcher for SheepShaver and BasiliskII on Raspberry Pi touchscree
 
 ## Install
 
+Run the installer as your desktop user. It uses sudo for system files. For an upgrade, quit both emulators, update the checkout and rerun `./install.sh`. Version 2.5.0 enables two diagnostic services for that account. It replaces the original unmodified BookMac units in place and leaves their old scripts inactive. Resolve any custom unit conflicts before upgrading.
+
 ```bash
 git clone https://github.com/spc6486/emulator-manager.git
 cd emulator-manager
@@ -62,6 +64,30 @@ The Audio tab shows the current session’s keepalive, start count, emulator str
 
 The wrapper uses `pacat` and `pactl` with JSON support. Audio recovery leaves system volume, global audio services and guest processes alone. Kiosk Manager retains control of emulator restarts and receives the emulator exit code.
 
+## Freeze and audio diagnostics (2.5.0)
+
+Two low-priority systemd user services share `emulator_monitor.py`. Each looks for its configured executable every five seconds and samples a running session roughly every two seconds. The tray and Kiosk Manager can launch the emulator as usual. Only the wrapper supervises audio recovery. The monitors never restart a guest or change routing.
+
+The services read `sheepshaver_path` and `basilisk_path` from the settings file at startup. Restart the relevant service after changing a path. For a live check or manual incident report, substitute `basiliskii` for `sheepshaver` as needed.
+
+```bash
+name=sheepshaver
+systemctl --user status "$name-monitor.service"
+cat "$XDG_RUNTIME_DIR/$name-monitor.json"
+journalctl --user -u "$name-monitor.service" -n 20
+# While the emulator is running, request a report including thread stacks
+systemctl --user kill --kill-whom=main --signal=USR1 "$name-monitor.service"
+ls -lt "$HOME/.local/state/$name-monitor/"
+```
+
+- A waiting service has no matching process. During playback check `manager`, `issues` and the most recent `levels` in report history. Each levels pair describes the emulator stream and sink monitor, in that order. Each triple gives sample count, count above the noise threshold and peak magnitude. Other applications can contribute to sink levels. These checks cannot verify sound at the speakers.
+- The monitor checks thread progress, stream routing and supervisor freshness. On recognized BookMac builds only, it also reads guest ticks, mixer activity, serial requests and either SheepShaver callback and underrun counters or Basilisk II interrupt and device state. Unknown hashes or restricted process access limit these checks. Inspect `telemetry` for details. Direct launches without the wrapper can trigger a missing supervisor warning.
+- During suspected playback, probes run at most once every 12 seconds unless requested manually. Two failed probes or three silent probes after audible playback can flag a possible dropout. Intentional silence can look similar. Automatic reports start after 35 seconds with a five-minute cooldown per issue. Serious stalls and manual captures may briefly pause emulation while GDB collects stacks.
+- Reports retain up to 90 recent observations each. The newest 12 incidents and 3 completed sessions per emulator remain in private local storage across upgrades and uninstall. They can include paths, stack traces and device metadata. No audio recordings are saved. The tray's audio event setting is independent.
+- To opt out, run `systemctl --user disable --now sheepshaver-monitor basiliskii-monitor`. Use `enable --now` to resume. Reinstallation enables both. Uninstall removes the managed units for the installing account.
+
+Run `python3 tests/test_monitor.py` from the checkout to replay stalls, silence, recovery and report suppression without an emulator.
+
 ## CLI usage
 
 Launch emulators directly without the tray app:
@@ -90,6 +116,7 @@ Two shim-only settings live under `[screen]` and are not in the UI:
 | `/etc/xdg/autostart/emulator-manager.desktop` | Tray autostart |
 | `/etc/systemd/user/emulator-manager-idle.service` | Idle bridge (backlight wake) — starts at session start, restarts on failure |
 | `$XDG_RUNTIME_DIR/emulator-manager-idle.pid` | Idle bridge pidfile (shim signals this PID) |
+| `~/.config/systemd/user/{sheepshaver,basiliskii}-monitor.service` | Per-user diagnostic services |
 | `/etc/udev/rules.d/99-uinput.rules` | `/dev/uinput` access for the idle bridge |
 | `/usr/share/applications/emulator-manager.desktop` | App menu entry |
 
@@ -100,6 +127,7 @@ Two shim-only settings live under `[screen]` and are not in the UI:
 - SheepShaver and/or BasiliskII
 - Python 3, python3-gi, python3-evdev, gir1.2-ayatanaappindicator3-0.1
 - xdotool, x11-xserver-utils (`xset`), pulseaudio-utils (`pacat`, `pactl`), policykit-1 (`pkexec`)
+- Linux procfs, systemd user session, binutils, GDB, pipewire-bin and pulseaudio-utils (`parec`) for diagnostics
 - wlr-randr (optional — rotation auto-detect on wlroots compositors)
 
 ## License

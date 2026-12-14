@@ -20,10 +20,44 @@ USER_UNIT_DIR="/etc/systemd/user"
 IDLE_UNIT="emulator-manager-idle.service"
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 
+MONITORS=(sheepshaver basiliskii)
+MONITOR_DIR="$HOME/.config/systemd/user"
+
+# Never replace a locally customized service or a systemd mask.
+managed_unit() {
+    local file="$MONITOR_DIR/$1-monitor.service"
+    [[ -f "$file" && ! -L "$file" ]] &&
+        cmp -s "$file" <(sed "s/@NAME@/$1/g" "$SCRIPT_DIR/monitor.service.in")
+}
+
+remove_monitors() {
+    local name unit
+    for name in "${MONITORS[@]}"; do
+        unit="$name-monitor.service"
+        if managed_unit "$name"; then
+            systemctl --user disable --now "$unit"
+            rm -f "$MONITOR_DIR/$unit"
+        fi
+    done
+    systemctl --user daemon-reload || true
+}
+
+if [[ "${1:-}" == --remove-monitors ]]; then
+    remove_monitors
+    exit 0
+fi
+
 # ── Uninstall ──
 
 if [[ "${1:-}" == "--uninstall" ]]; then
     echo "Removing $APP_NAME..."
+    # The desktop uninstaller runs via pkexec. Manage units as the caller.
+    caller="${PKEXEC_UID:-${SUDO_UID:-0}}"
+    if [[ $EUID == 0 && "$caller" != 0 ]]; then
+        sudo -H -u "#$caller" env XDG_RUNTIME_DIR="/run/user/$caller" "$INSTALL_DIR/install.sh" --remove-monitors
+    else
+        remove_monitors
+    fi
     systemctl --user disable --now "$IDLE_UNIT" 2>/dev/null || true
     sudo systemctl --global disable "$IDLE_UNIT" 2>/dev/null || true
     pkill -f "emulator-manager-tray" 2>/dev/null || true
@@ -47,6 +81,26 @@ if [[ "${1:-}" == "--uninstall" ]]; then
     exit 0
 fi
 
+if [[ $EUID == 0 ]]; then
+    echo "Run ./install.sh as your desktop user. It uses sudo when needed." >&2
+    exit 1
+fi
+
+for name in "${MONITORS[@]}"; do
+    file="$MONITOR_DIR/$name-monitor.service"
+    if [[ -L "$file" ]]; then
+        echo "Preserving symlink $file. Resolve it before installing." >&2
+        exit 1
+    fi
+    if [[ -e "$file" ]] && ! managed_unit "$name"; then
+        # Only migrate the two unmodified standalone BookMac units.
+        case "$name:$(sha256sum "$file" | cut -d' ' -f1)" in
+            sheepshaver:20f43c4e2fc7920c098c0331b4a00f01ea1c7d0a3287f3d4289d7b31fa675253|basiliskii:4fa673fc1e9c326760e77066e50054eec14c7f7b2b425af3e070f0f0b5e527c0) ;;
+            *) echo "Preserving custom unit $file. Resolve it before installing." >&2; exit 1 ;;
+        esac
+    fi
+done
+
 # ── Install dependencies ──
 
 echo "Checking dependencies..."
@@ -57,6 +111,10 @@ dpkg -s gir1.2-ayatanaappindicator3-0.1 &>/dev/null || NEEDED="$NEEDED gir1.2-ay
 command -v xdotool &>/dev/null || NEEDED="$NEEDED xdotool"          # XTEST injection, focus, geometry
 command -v xset    &>/dev/null || NEEDED="$NEEDED x11-xserver-utils" # DPMS control in wrapper
 { command -v pacat && command -v pactl; } &>/dev/null || NEEDED="$NEEDED pulseaudio-utils"  # HDMI audio keepalive
+command -v gdb &>/dev/null || NEEDED="$NEEDED gdb"
+command -v nm &>/dev/null || NEEDED="$NEEDED binutils"
+command -v pw-top &>/dev/null || NEEDED="$NEEDED pipewire-bin"
+command -v parec &>/dev/null || NEEDED="$NEEDED pulseaudio-utils"
 command -v pkexec  &>/dev/null || NEEDED="$NEEDED policykit-1"       # GUI uninstall prompt
 
 if [[ -n "$NEEDED" ]]; then
@@ -104,6 +162,7 @@ sudo mkdir -p "$INSTALL_DIR"
 sudo cp "$SCRIPT_DIR/touch_shim.py"      "$INSTALL_DIR/"
 sudo cp "$SCRIPT_DIR/idle-bridge.py"     "$INSTALL_DIR/"
 sudo cp "$SCRIPT_DIR/emulator-manager-tray.py" "$INSTALL_DIR/"
+sudo install -m 0644 "$SCRIPT_DIR/emulator_monitor.py" "$SCRIPT_DIR/monitor.service.in" "$INSTALL_DIR/"
 sudo cp "$SCRIPT_DIR/audio_supervisor.py" "$INSTALL_DIR/"
 sudo cp "$SCRIPT_DIR/command_keymap.py"    "$INSTALL_DIR/"
 sudo cp "$SCRIPT_DIR/emu_wrapper.sh"     "$INSTALL_DIR/"
@@ -184,6 +243,22 @@ if systemctl --user daemon-reload 2>/dev/null; then
         echo "  Note: could not start $IDLE_UNIT now; it will start at next login."
 else
     echo "  Note: no user systemd instance in this shell; $IDLE_UNIT starts at next login."
+fi
+
+echo "Installing session monitors..."
+mkdir -p "$MONITOR_DIR"
+for name in "${MONITORS[@]}"; do
+    unit="$name-monitor.service"
+    tmp=$(mktemp "$MONITOR_DIR/.monitor.XXXXXX")
+    sed "s/@NAME@/$name/g" "$SCRIPT_DIR/monitor.service.in" > "$tmp"
+    chmod 644 "$tmp"
+    mv "$tmp" "$MONITOR_DIR/$unit"
+    systemctl --user enable "$unit"
+done
+if systemctl --user daemon-reload 2>/dev/null; then
+    systemctl --user restart sheepshaver-monitor.service basiliskii-monitor.service
+else
+    echo "  Monitors will start at next login."
 fi
 
 echo "Creating autostart entry..."

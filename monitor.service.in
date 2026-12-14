@@ -1,0 +1,16 @@
+[Unit]
+Description=Emulator Manager @NAME@ freeze and audio diagnostics
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 -u /opt/emulator-manager/emulator_monitor.py @NAME@
+Restart=on-failure
+RestartSec=10
+UMask=0077
+Nice=10
+NoNewPrivileges=true
+LimitCORE=0
+TimeoutStopSec=12
+
+[Install]
+WantedBy=default.target
