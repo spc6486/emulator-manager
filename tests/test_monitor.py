@@ -1,9 +1,11 @@
+import sys
 import importlib.util
 import json
 import os
 import tempfile
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 os.environ.setdefault("XDG_RUNTIME_DIR", "/tmp")
 spec = importlib.util.spec_from_file_location(
     "monitor", Path(__file__).resolve().parents[1] / "emulator_monitor.py"

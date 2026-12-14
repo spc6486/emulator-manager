@@ -14,6 +14,8 @@ import re
 import glob
 import shlex
 
+from session_discovery import Discovery
+
 from audio_supervisor import sessions
 
 from command_keymap import command_enabled, set_command_enabled
@@ -259,35 +261,33 @@ def build_launch_cmd(config, emu):
 WINDOW_TO_KEY = {e["window"]: e["key"] for e in EMULATORS}
 
 
-def find_external_emulator():
-    """Return the key of an emulator whose wrapper is running, or None.
+wrappers = Discovery("wrapper")
 
-    Scans /proc for emu_wrapper.sh / emu-wrapper command lines.  This
-    catches sessions launched by kiosk-manager at boot or by a previous
-    tray instance, which this process has no handle on.  Without it the
-    menu would offer a second launch and two shims would fight over the
-    touchscreen grab.
-    """
-    for pid_dir in glob.glob("/proc/[0-9]*"):
-        try:
-            with open(os.path.join(pid_dir, "cmdline"), "rb") as fh:
-                argv = [a.decode(errors="replace")
-                        for a in fh.read().split(b"\0") if a]
-        except OSError:
-            continue
-        if len(argv) < 2:
-            continue
-        if not any(a.endswith(("emu_wrapper.sh", "emu-wrapper"))
-                   for a in argv[:2]):
-            continue
-        try:
-            name = argv[argv.index("--window-name") + 1]
-        except (ValueError, IndexError):
-            continue
-        key = WINDOW_TO_KEY.get(name)
-        if key:
-            return key
+
+def match_wrapper(pid_dir):
+    try:
+        with open(os.path.join(pid_dir, "cmdline"), "rb") as fh:
+            argv = [a.decode(errors="replace")
+                    for a in fh.read().split(b"\0") if a]
+    except OSError:
+        return None
+    if len(argv) < 2:
+        return None
+    if not any(a.endswith(("emu_wrapper.sh", "emu-wrapper"))
+               for a in argv[:2]):
+        return None
+    try:
+        name = argv[argv.index("--window-name") + 1]
+    except (ValueError, IndexError):
+        return None
+    key = WINDOW_TO_KEY.get(name)
+    if key:
+        return key
     return None
+
+
+def find_external_emulator(force=True):
+    return wrappers.find(match_wrapper, force=force)
 
 
 class EmulatorProcess:
@@ -300,9 +300,9 @@ class EmulatorProcess:
     def is_running(self):
         return self.proc is not None and self.proc.poll() is None
 
-    def refresh_external(self):
+    def refresh_external(self, force=True):
         """Update external_key; returns True if it changed."""
-        new = find_external_emulator()
+        new = find_external_emulator(force)
         changed = new != self.external_key
         self.external_key = new
         return changed
@@ -963,7 +963,7 @@ class EmulatorManagerApp:
         changed = False
         if self.emu.running_key is not None and not self.emu.check():
             changed = True
-        if self.emu.refresh_external():
+        if self.emu.refresh_external(force=False):
             changed = True
         if changed:
             self._update_menu_state()

@@ -2,6 +2,13 @@
 
 A system tray launcher for SheepShaver and BasiliskII on Raspberry Pi touchscreen devices. Launch classic Mac emulators with one tap, configure display settings, and automatically work around the input and audio issues that affect these emulators under Wayland.
 
+## Changes in 2.6.0
+
+The tray and diagnostic services use validated process IDs from the wrapper
+to reduce CPU use while waiting for an emulator. The installer now includes
+`session_discovery.py`. Upgrade the wrapper, tray and monitors together.
+Audio supervision and active monitoring keep their existing intervals.
+
 ## What it does
 
 **Launches emulators from the system tray** — tap the tray icon, pick SheepShaver or BasiliskII, and the emulator starts immediately in no-GUI mode. No setup dialogs, no terminal commands. The tray shows which emulator is running and prevents launching a second one simultaneously.
@@ -16,7 +23,7 @@ A system tray launcher for SheepShaver and BasiliskII on Raspberry Pi touchscree
 
 ## Install
 
-Run the installer as your desktop user. It uses sudo for system files. For an upgrade, quit both emulators, update the checkout and rerun `./install.sh`. Version 2.5.0 enables two diagnostic services for that account. It replaces the original unmodified BookMac units in place and leaves their old scripts inactive. Resolve any custom unit conflicts before upgrading.
+Run the installer as your desktop user. It uses sudo for system files. For an upgrade, quit both emulators, update the checkout and rerun `./install.sh`. The installer enables two diagnostic services for that account. It replaces the original unmodified BookMac units in place and leaves their old scripts inactive. Resolve any custom unit conflicts before upgrading.
 
 ```bash
 git clone https://github.com/spc6486/emulator-manager.git
@@ -25,7 +32,7 @@ chmod +x install.sh
 ./install.sh
 ```
 
-The installer handles dependencies, installs to `/opt/emulator-manager/`, and creates autostart and application menu entries. The tray icon appears on next login, or start it now:
+The installer handles dependencies, installs to `/opt/emulator-manager/`, and creates autostart and application menu entries. After upgrading, quit any old tray instance. Log in again or start the new tray manually.
 
 ```bash
 python3 /opt/emulator-manager/emulator-manager-tray.py &
@@ -64,9 +71,9 @@ The Audio tab shows the current session’s keepalive, start count, emulator str
 
 The wrapper uses `pacat` and `pactl` with JSON support. Audio recovery leaves system volume, global audio services and guest processes alone. Kiosk Manager retains control of emulator restarts and receives the emulator exit code.
 
-## Freeze and audio diagnostics (2.5.0)
+## Freeze and audio diagnostics
 
-Two low-priority systemd user services share `emulator_monitor.py`. Each looks for its configured executable every five seconds and samples a running session roughly every two seconds. The tray and Kiosk Manager can launch the emulator as usual. Only the wrapper supervises audio recovery. The monitors never restart a guest or change routing.
+Two low-priority systemd user services share `emulator_monitor.py`. Each samples a running session roughly every two seconds. The tray and Kiosk Manager can launch the emulator as usual. Only the wrapper supervises audio recovery. The monitors never restart a guest or change routing.
 
 The services read `sheepshaver_path` and `basilisk_path` from the settings file at startup. Restart the relevant service after changing a path. For a live check or manual incident report, substitute `basiliskii` for `sheepshaver` as needed.
 
@@ -86,6 +93,15 @@ ls -lt "$HOME/.local/state/$name-monitor/"
 - Reports retain up to 90 recent observations each. The newest 12 incidents and 3 completed sessions per emulator remain in private local storage across upgrades and uninstall. They can include paths, stack traces and device metadata. No audio recordings are saved. The tray's audio event setting is independent.
 - To opt out, run `systemctl --user disable --now sheepshaver-monitor basiliskii-monitor`. Use `enable --now` to resume. Reinstallation enables both. Uninstall removes the managed units for the installing account.
 
+The wrapper publishes its PID and the emulator PID in its private
+`$XDG_RUNTIME_DIR/emu-audio.*/` directory. The tray checks the wrapper command
+line every two seconds and waiting monitors check the executable every five
+seconds. Stale PID files alone cannot establish a session. Legacy wrappers
+and direct emulator launches without hints may take up to about 30 seconds
+to discover. The tray checks for wrappers again before launching, and
+a manual diagnostic request forces discovery. Active monitoring is unchanged.
+
+Run `python3 tests/test_discovery.py` to check session lookup and fallback.
 Run `python3 tests/test_monitor.py` from the checkout to replay stalls, silence, recovery and report suppression without an emulator.
 
 ## CLI usage
@@ -111,6 +127,7 @@ Two shim-only settings live under `[screen]` and are not in the UI:
 | Path | Purpose |
 |------|---------|
 | `/opt/emulator-manager/` | Application files |
+| `$XDG_RUNTIME_DIR/emu-audio.*/{wrapper,emulator}` | Session PID files removed on wrapper exit |
 | `/usr/local/bin/emu-wrapper` | Launcher symlink |
 | `~/.config/emulator-manager/config.ini` | User settings |
 | `/etc/xdg/autostart/emulator-manager.desktop` | Tray autostart |

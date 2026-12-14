@@ -114,7 +114,7 @@ cleanup() {
         wait "$AUDIO_PID" 2>/dev/null || true
     fi
     if [[ -n "$AUDIO_DIR" ]]; then
-        rm -f -- "$AUDIO_DIR"/{emulator,recover,status.json,status.tmp} || true
+        rm -f -- "$AUDIO_DIR"/{wrapper,emulator,recover,status.json,status.tmp} || true
         rmdir -- "$AUDIO_DIR" 2>/dev/null || true
     fi
     if [[ -n "$SHIM_PID" ]]; then
@@ -141,6 +141,7 @@ trap 'exit 130' INT
 
 # Audio is optional. Kiosk Manager must see only the emulator's exit status.
 if AUDIO_DIR=$(mktemp -d "$XDG_RUNTIME_DIR/emu-audio.XXXXXXXX"); then
+    echo "$$" > "$AUDIO_DIR/wrapper" || true
     helper=$(dirname "$(readlink -f "$0")")/audio_supervisor.py
     /usr/bin/python3 "$helper" "$AUDIO_DIR" &
     AUDIO_PID=$!

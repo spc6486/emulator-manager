@@ -14,6 +14,8 @@ import time
 import traceback
 from pathlib import Path
 
+from session_discovery import Discovery
+
 HOME = Path.home()
 BASILISK_SDL2 = "2097749166980585a90816562e544b81be7bd7bece74ea7f9dcc49f1304b54dd"
 PROFILES = {
@@ -78,13 +80,12 @@ def run(cmd, timeout=3):
         return str(type(e).__name__)
 
 
-def find():
-    for p in Path("/proc").glob("[0-9]*"):
-        try:
-            if (p / "exe").readlink() == BIN:
-                return p
-        except OSError:
-            pass
+def match_binary(p):
+    try:
+        if (p / "exe").readlink() == BIN:
+            return p
+    except OSError:
+        pass
 
 
 def status(pid):
@@ -523,6 +524,7 @@ def main():
     os.umask(0o077)
     STATE.mkdir(parents=True, exist_ok=True, mode=0o700)
     signal.signal(signal.SIGUSR1, request)
+    discovery = Discovery("emulator")
     current = None
     write(LIVE, {"state": "waiting", "time": stamp()})
     while True:
@@ -532,7 +534,7 @@ def main():
                 ended.capture(["session-ended"], time.monotonic())
                 write(LIVE, {"state": "waiting", "time": stamp()})
             if not current:
-                p = find()
+                p = discovery.find(match_binary, force=manual)
                 if p:
                     current = Session(p)
             forced, manual = manual, False
