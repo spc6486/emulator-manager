@@ -1,4 +1,4 @@
-"""BookMac passive session observer. No emulator control or automatic recovery."""
+"""Linux passive session observer. No emulator control or automatic recovery."""
 
 import argparse
 import array
@@ -15,27 +15,25 @@ import traceback
 from pathlib import Path
 
 from session_discovery import Discovery
+import monitor_profiles
 
 HOME = Path.home()
-BASILISK_SDL2 = "2097749166980585a90816562e544b81be7bd7bece74ea7f9dcc49f1304b54dd"
 PROFILES = {
     "sheepshaver": (
         "sheepshaver_path",
         "SheepShaver/SheepShaver.bin",
-        "a107d2748b50018bf6fd0f724717175e3106c978181a9ffd44a2ae641d2967b0",
     ),
     "basiliskii": (
         "basilisk_path",
         "BasiliskII/BasiliskII.bin",
-        "574a551d90f984646860fb11402a4217797c38609f8de55a7e356a2c86ecad6f",
     ),
 }
 
 
 def configure(name):
-    global NAME, BIN, BUILD, RUN, STATE, LIVE
+    global NAME, BIN, RUN, STATE, LIVE
     NAME = name
-    key, default, BUILD = PROFILES[name]
+    key, default = PROFILES[name]
     config = configparser.ConfigParser(interpolation=None)
     config.read(HOME / ".config/emulator-manager/config.ini")
     binary = config.get("emulators", key, fallback="").strip()
@@ -205,6 +203,7 @@ class Watch:
         self.sounding_sources = 0
         self.quiet = 0
         self.saw_sdl = False
+        self.saw_manager = False
 
     def check(self, s, now):
         issues = []
@@ -222,6 +221,7 @@ class Watch:
             return active and v is not None and v == prev
 
         m = s["manager"]
+        self.saw_manager |= bool(m)
         active = s.get("sources", 0) > 0 and not s.get("muted")
         long("guest-ticks-stopped", steady("ticks"))
         long("main-thread-stopped", steady("main"))
@@ -245,7 +245,7 @@ class Watch:
         )
         long(
             "supervisor-stale",
-            not m or m.get("age", 0) > max(20, m.get("interval", 5) * 3),
+            self.saw_manager and (not m or m.get("age", 0) > max(20, m.get("interval", 5) * 3)),
             30,
         )
         # Gateway suppresses routine success logs after two minutes. Age is context only.
@@ -254,7 +254,7 @@ class Watch:
             s.get("sample_count", 0) == 0
             and s.get("sources", 0) < self.sounding_sources
         )
-        if not active or ended or now - self.probe_time > 45:
+        if ("sources" in s and not active) or ended or now - self.probe_time > 45:
             self.misses = 0
         # Follow up after a sounding mix stops changing, even if SDL still runs.
         if not active or ended or now - self.probe_time > 60:
@@ -272,9 +272,9 @@ class Watch:
                     if self.quiet >= 3:
                         issues.append("playback-went-quiet")
                         self.sounding_sources = 0
-                bad = active and (
-                    (pair[0][1] > 300 and pair[1][1] == 0)
-                    or (s.get("mix_changed") and pair[0][1] == 0)
+                bad = (
+                    ((active or "sources" not in s) and pair[0][1] > 300 and pair[1][1] == 0)
+                    or (active and s.get("mix_changed") and pair[0][1] == 0)
                 )
                 self.misses = self.misses + 1 if bad else 0
             elif not active or s["route"].get("muted") or s["route"].get("corked"):
@@ -294,28 +294,26 @@ class Session:
         self.pid = p.name
         self.start = time.monotonic()
         self.identity = text(p / "stat").split()[21]
-        self.build = hashlib.sha256((p / "exe").read_bytes()).hexdigest()
+        self.name = NAME
+        try:
+            digest = hashlib.sha256()
+            with (p / "exe").open("rb") as binary:
+                for chunk in iter(lambda: binary.read(262144), b""):
+                    digest.update(chunk)
+            self.build = digest.hexdigest()
+        except OSError:
+            self.build = None
         self.history = collections.deque(maxlen=90)
         self.watch = Watch()
         self.last = {}
         self.mix = None
         self.probe = 0
-        self.addr = {}
-        if self.build == BUILD or (NAME == "basiliskii" and self.build == BASILISK_SDL2):
-            # SheepShaver is PIE. Basilisk II uses absolute ELF symbol addresses.
-            base = (
-                int((p / "maps").read_text().split("-")[0], 16)
-                if NAME == "sheepshaver"
-                else 0
-            )
-            for line in run(["nm", "-C", str(p / "exe")]).splitlines():
-                fields = line.split()
-                if len(fields) == 3:
-                    try:
-                        self.addr[fields[2]] = base + int(fields[0], 16)
-                    except ValueError:
-                        pass
-        print(stamp(), "monitoring", self.pid, self.build)
+        self.profile, self.addr, self.groups, self.reason = monitor_profiles.detect(
+            p, NAME, self.build, HOME, run
+        )
+        self.last_route = {}
+        self.can_sample = False
+        print(stamp(), "monitoring", self.pid, self.build, self.profile, sorted(self.groups), self.reason)
 
     def alive(self):
         try:
@@ -326,70 +324,23 @@ class Session:
             return False
 
     def inspect(self, s):
-        if not self.addr:
-            s["telemetry"] = "unrecognized build"
+        s.update(build=self.build, profile=self.profile, internal=[])
+        if self.reason:
+            s["telemetry"] = self.reason
+        if not self.groups:
             return
+        failures = []
         with (self.p / "mem").open("rb", buffering=0) as mem:
-
-            def get(a, n=4, endian="little"):
-                b = os.pread(mem.fileno(), n, a)
-                if len(b) != n:
-                    raise ValueError("short read")
-                return int.from_bytes(b, endian)
-
-            def sym(name, n=4):
-                return get(self.addr[name], n)
-
-            ram = sym("VMBaseDiff" if NAME == "sheepshaver" else "MEMBaseDiff", 8)
-            if ram:
-                s["ticks"] = get(ram + 0x16A, 4, "big")
-            status = self.addr["AudioStatus"]
-            irq = sym("InterruptFlags")
-            s.update(
-                sources=get(status + 16),
-                rate=get(status) >> 16,
-                bits=get(status + 4),
-                channels=get(status + 8),
-                irq=irq,
-                frames=sym("audio_frames_per_block"),
-                muted=bool(
-                    sym("speaker_mute", 1)
-                    or sym("main_mute", 1)
-                    or not sym("main_volume")
-                    or not sym("speaker_volume")
-                ),
-            )
-            if NAME == "sheepshaver" or self.build == BASILISK_SDL2:
-                s.update(
-                    callback=sym("audio_wait_start"),
-                    waiting=sym("audio_callback_waiting", 1),
-                    underruns=sym("audio_underrun_count"),
-                    stopping=sym("audio_stopping", 1),
-                )
-            if NAME == "basiliskii":
-                s.update(audio_irq=bool(irq & 16), audio_open=sym("audio_open", 1))
-            ad = sym("audio_data")
-            if ram and ad and s["sources"]:
-                info = get(ram + ad + 200, 4, "big")
-                if info and info + 24 < sym("RAMSize"):
-                    s["sample_count"] = get(ram + info + 16, 4, "big")
-            port = sym("the_serd_port", 8)
-            if port and get(port + 8, 1):
-                s["pending"] = get(port + 10, 1) + 2 * get(port + 16, 1)
-            mix = sym("audio_mix_buf", 8)
-            if (
-                mix
-                and s["sources"]
-                and not s["muted"]
-                and sym("audio_frames_per_block") >= 256
-            ):
-                block = os.pread(mem.fileno(), 256, mix)
-                s["mix_changed"] = bool(
-                    self.mix and block != self.mix and len(set(block)) > 2
-                )
-                self.mix = block
-            else:
-                self.mix = None
+            for group, addresses in self.groups.items():
+                try:
+                    monitor_profiles.inspect_group(group, addresses, mem, s, self)
+                    s["internal"].append(group)
+                except (OSError, ValueError, OverflowError):
+                    failures.append(group)
+        if failures:
+            s["telemetry"] = "; ".join(filter(None, [
+                self.reason, "read failed for " + ", ".join(failures)
+            ]))
 
     def capture(self, why, now, stacks=False):
         data = {
@@ -421,15 +372,14 @@ class Session:
                     "set print frame-arguments none",
                     "-ex",
                     "thread apply all bt 18",
-                    "-ex",
-                    "p AudioStatus",
-                    "-ex",
-                    "p/x audio_data",
-                    "-ex",
-                    "p/x *the_serd_port[0]",
-                    "-ex",
-                    "detach",
                 ]
+                # Respect partial profiles even during a manual capture.
+                for group, expr in (("audio", "p AudioStatus"),
+                                    ("samples", "p/x audio_data"),
+                                    ("serial", "p/x *the_serd_port[0]")):
+                    if self.history and group in self.history[-1].get("internal", []):
+                        cmd.extend(["-ex", expr])
+                cmd.extend(["-ex", "detach"])
                 data["stacks"] = run(cmd, 9)[:70000]
             data["route"] = route(self.pid)
             data["pressure"] = {
@@ -476,9 +426,13 @@ class Session:
             self.inspect(s)
         except (OSError, KeyError, ValueError, OverflowError) as e:
             s["telemetry"] = str(e)
+        # Without a mixer profile, sample only the matched playback route.
+        # Quiet guest audio alone cannot establish that playback was expected.
+        generic_audio = "sources" not in s or not {"samples", "mixer"}.intersection(s.get("internal", []))
         if forced or (
             (
-                s.get("mix_changed")
+                generic_audio
+                or s.get("mix_changed")
                 or (s.get("sample_count") and not s.get("muted"))
                 or self.watch.sounding_sources
                 or self.watch.misses
@@ -488,6 +442,19 @@ class Session:
             self.probe = now + 12
             s["route"] = route(self.pid)
             s["levels"] = levels(s["route"])
+            self.last_route = s["route"]
+        caps = list(s.get("internal", []))
+        if s["threads"]:
+            caps.append("threads")
+        if s["manager"]:
+            caps.append("supervisor")
+        if isinstance(self.last_route.get("stream"), int):
+            caps.append("audio_route")
+        if "levels" in s:
+            self.can_sample = bool(s["levels"])
+        if self.can_sample:
+            caps.append("audio_levels")
+        s["capabilities"] = caps
         s["issues"] = self.watch.check(s, now)
         self.history.append(s)
         write(LIVE, s)

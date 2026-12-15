@@ -2,6 +2,15 @@
 
 A system tray launcher for SheepShaver and BasiliskII on Raspberry Pi touchscreen devices. Launch classic Mac emulators with one tap, configure display settings, and automatically work around the input and audio issues that affect these emulators under Wayland.
 
+## Changes in 2.8.0
+
+Session monitors now detect available thread, supervisor and playback
+checks automatically. Generic installations can monitor playback without
+a memory profile. Validated BookMac builds retain internal diagnostics and
+expose timing counters where available. See [optional profiles](#automatic-detection-and-optional-profiles)
+to restrict checks or add a verified build. Direct launches no longer
+raise a supervisor warning solely because the wrapper was never present.
+
 ## Changes in 2.7.0
 
 ### Desktop-managed fullscreen
@@ -130,7 +139,6 @@ ls -lt "$HOME/.local/state/$name-monitor/"
 ```
 
 - A waiting service has no matching process. During playback check `manager`, `issues` and the most recent `levels` in report history. Each levels pair describes the emulator stream and sink monitor, in that order. Each triple gives sample count, count above the noise threshold and peak magnitude. Other applications can contribute to sink levels. These checks cannot verify sound at the speakers.
-- The monitor checks thread progress, stream routing and supervisor freshness. On recognized BookMac builds only, it also reads guest ticks, mixer activity, serial requests and either SheepShaver callback and underrun counters or Basilisk II interrupt and device state. Unknown hashes or restricted process access limit these checks. Inspect `telemetry` for details. Direct launches without the wrapper can trigger a missing supervisor warning.
 - During suspected playback, probes run at most once every 12 seconds unless requested manually. Two failed probes or three silent probes after audible playback can flag a possible dropout. Intentional silence can look similar. Automatic reports start after 35 seconds with a five-minute cooldown per issue. Serious stalls and manual captures may briefly pause emulation while GDB collects stacks.
 - Reports retain up to 90 recent observations each. The newest 12 incidents and 3 completed sessions per emulator remain in private local storage across upgrades and uninstall. They can include paths, stack traces and device metadata. No audio recordings are saved. The tray's audio event setting is independent.
 - To opt out, run `systemctl --user disable --now sheepshaver-monitor basiliskii-monitor`. Use `enable --now` to resume. Reinstallation enables both. Uninstall removes the managed units for the installing account.
@@ -145,6 +153,59 @@ a manual diagnostic request forces discovery. Active monitoring is unchanged.
 
 Run `python3 tests/test_discovery.py` to check session lookup and fallback.
 Run `python3 tests/test_monitor.py` from the checkout to replay stalls, silence, recovery and report suppression without an emulator.
+
+### Automatic detection and optional profiles
+
+The monitor matches the actual executable at the configured emulator path.
+Point `sheepshaver_path` or `basilisk_path` at the executable when using
+a custom install. A shell launcher may run a different executable.
+
+Each live status sample and history record includes the executable SHA-256
+(`build`), profile source (`generic`, `bundled` or `user`), available
+`capabilities` and enabled `internal` checks. The `telemetry` field explains
+a fallback or partial failure. A waiting service reports just its state and time.
+
+* Generic builds get process and thread progress, wrapper health when present,
+  and periodic PulseAudio or PipeWire playback checks where supported.
+  The monitor probes the matched stream and playback sink about every 12
+  seconds. A repeatedly active stream with a silent sink can signal a problem.
+  Without guest context, silence on both paths can be intentional. A direct
+  launch has no supervisor requirement until a supervisor has been seen.
+* Internal reads require a validated layout, matching emulator and exact
+  binary hash. `monitor_profiles.json` includes the original and timing
+  BookMac builds. `monitor_profiles.py` checks the ELF architecture, resolves
+  the load address and discovers supported symbol groups once per session.
+  Missing symbols, stripped executables or restricted memory access leave
+  external checks running. The monitor never infers structure offsets from
+  matching names. Rebuilding can change the hash.
+* A profile may enable `ticks`, `audio`, `samples`, `mixer`, `callback`,
+  `interrupts`, `serial`, `timing`, SheepShaver's `via` or Basilisk II's
+  `device`. Samples and mixer require audio. Timing exposes the number of
+  attempted waits. VIA counts deferred interrupt retries. Inspect the live
+  fields and verify that they advance during appropriate workloads.
+
+#### Per-user overrides
+
+Use `sha256sum /path/to/executable` to identify the installed binary.
+An optional file at
+`~/.config/emulator-manager/monitor-profiles/<emulator>/<sha256>.json`
+takes precedence over the bundled entry. Use `sheepshaver` or `basiliskii`
+and the full lowercase digest. The monitor reads it when a new session starts.
+For example, a validated BookMac build can limit checks to timing and ticks.
+
+```json
+{"layout":"macemu-aarch64-v1","groups":["ticks","timing"]}
+```
+
+An empty groups list disables internal checks for that build. Malformed
+overrides fall back to generic monitoring. Remove the file and relaunch to
+restore bundled detection. Overrides survive upgrades. Only use this layout
+after independently verifying the requested symbols, widths, structure
+offsets and memory mapping against the build. Other layouts require a
+reviewed decoder. Arbitrary addresses and commands are unsupported.
+
+Run `python3 -B tests/test_profiles.py` for profile and fallback tests.
+
 
 ## CLI usage
 

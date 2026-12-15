@@ -20,7 +20,10 @@ with tempfile.TemporaryDirectory() as root:
         assert m.STATE.name == name + "-monitor"
         assert m.BIN.name == m.PROFILES[name][1].split("/")[-1]
         dummy = m.Session.__new__(m.Session)
-        dummy.addr = {}
+        dummy.build = "test"
+        dummy.groups = {}
+        dummy.profile = "generic"
+        dummy.reason = "unrecognized build"
         sample_data = {}
         dummy.inspect(sample_data)
         assert "telemetry" in sample_data
@@ -110,6 +113,8 @@ with tempfile.TemporaryDirectory() as d:
     t.start = m.time.monotonic() - 100
     t.last = {}
     t.history = []
+    t.can_sample = False
+    t.last_route = {}
     t.watch = m.Watch()
     t.probe = 0
     t.inspect = lambda s: s.update(ticks=42)
@@ -123,6 +128,7 @@ with tempfile.TemporaryDirectory() as d:
         "guest-ticks-stopped"
     ]
     t.watch = m.Watch()
+    t.probe = 0
     t.inspect = lambda s: s.update(sources=3, mix_changed=True)
     m.route = lambda pid: {}
     m.levels = lambda r: [[8000, 7700, 600], [8000, 0, 0]]

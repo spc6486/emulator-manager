@@ -1,0 +1,71 @@
+{
+  "sheepshaver": {
+    "a107d2748b50018bf6fd0f724717175e3106c978181a9ffd44a2ae641d2967b0": {
+      "layout": "macemu-aarch64-v1",
+      "groups": [
+        "ticks",
+        "audio",
+        "samples",
+        "mixer",
+        "callback",
+        "interrupts",
+        "serial"
+      ]
+    },
+    "2277f2114d3ee0129c0d10efa57252239b860a8cbc5442b8286ed245782054f6": {
+      "layout": "macemu-aarch64-v1",
+      "groups": [
+        "ticks",
+        "audio",
+        "samples",
+        "mixer",
+        "callback",
+        "interrupts",
+        "serial",
+        "timing",
+        "via"
+      ]
+    }
+  },
+  "basiliskii": {
+    "574a551d90f984646860fb11402a4217797c38609f8de55a7e356a2c86ecad6f": {
+      "layout": "macemu-aarch64-v1",
+      "groups": [
+        "ticks",
+        "audio",
+        "samples",
+        "mixer",
+        "interrupts",
+        "serial",
+        "device"
+      ]
+    },
+    "2097749166980585a90816562e544b81be7bd7bece74ea7f9dcc49f1304b54dd": {
+      "layout": "macemu-aarch64-v1",
+      "groups": [
+        "ticks",
+        "audio",
+        "samples",
+        "mixer",
+        "callback",
+        "interrupts",
+        "serial",
+        "device"
+      ]
+    },
+    "9578a0090fd6a928aa00c614772b1f72929f3a9bcc6ed635ed6eaadfe568d6e6": {
+      "layout": "macemu-aarch64-v1",
+      "groups": [
+        "ticks",
+        "audio",
+        "samples",
+        "mixer",
+        "callback",
+        "interrupts",
+        "serial",
+        "timing",
+        "device"
+      ]
+    }
+  }
+}
