@@ -12,6 +12,8 @@ sheepshaver_path = ~/SheepShaver/SheepShaver.bin
 basilisk_path = ~/BasiliskII/BasiliskII.bin
 
 # [launch.sheepshaver] / [launch.basilisk] are created on first run,
+# Optional per launch section: compositor_fullscreen = true (fullscreen only).
+# Existing launch sections default to native fullscreen. Initial values are
 # seeded from ~/.config/SheepShaver/prefs and ~/.config/BasiliskII/prefs.
 
 [device]

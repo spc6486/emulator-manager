@@ -243,17 +243,23 @@ def read_calibration_info():
 
 # ── Build launch command ────────────────────────────────────────────
 
-def build_launch_cmd(config, emu):
+def launch_args(config, emu, wrapper):
     key = emu["key"]
     binary = config.emu_path(key)
-    parts = ["emu-wrapper", "--binary", binary, "--window-name", emu["window"]]
+    parts = [wrapper, "--binary", binary, "--window-name", emu["window"]]
     sect = config.launch_section(key)
     if config.getbool(sect, "nogui", fallback=True):
         parts.append("--nogui")
     screen = config.get_screen_string(key)
     if screen:
         parts.extend(["--screen", screen])
-    return shlex.join(parts)
+    if screen.startswith("dga/") and config.getbool(sect, "compositor_fullscreen", fallback=False):
+        parts.append("--compositor-fullscreen")
+    return parts
+
+
+def build_launch_cmd(config, emu):
+    return shlex.join(launch_args(config, emu, "emu-wrapper"))
 
 
 # ── Emulator process ────────────────────────────────────────────────
@@ -318,15 +324,7 @@ class EmulatorProcess:
         if self.is_running or self.external_key:
             return False
         key = emu["key"]
-        binary = config.emu_path(key)
-        cmd = [WRAPPER_PATH, "--binary", binary,
-               "--window-name", emu["window"]]
-        sect = config.launch_section(key)
-        if config.getbool(sect, "nogui", fallback=True):
-            cmd.append("--nogui")
-        screen = config.get_screen_string(key)
-        if screen:
-            cmd.extend(["--screen", screen])
+        cmd = launch_args(config, emu, WRAPPER_PATH)
         try:
             self.proc = subprocess.Popen(cmd, start_new_session=False)
             self.running_key = key
@@ -385,6 +383,7 @@ class SettingsWindow:
         self.path_entries = {}
         self.nogui_checks = {}
         self.fullscreen_checks = {}
+        self.compositor_checks = {}
         self.res_combos = {}
         self.command_checks = {}
         self.command_states = {}
@@ -478,6 +477,12 @@ class SettingsWindow:
             opt_box.pack_end(res_lbl, False, False, 0)
 
             fbox.pack_start(opt_box, False, False, 0)
+            managed = Gtk.CheckButton(label="Let the desktop manage fullscreen (VNC)")
+            managed.set_active(config.getbool(sect, "compositor_fullscreen", fallback=False))
+            managed.set_sensitive(fs_chk.get_active())
+            fs_chk.connect("toggled", lambda toggle, box: box.set_sensitive(toggle.get_active()), managed)
+            self.compositor_checks[emu["key"]] = managed
+            fbox.pack_start(managed, False, False, 0)
 
             key = emu["key"]
             command_check = Gtk.CheckButton(label="Use Left Ctrl as Mac Command")
@@ -812,6 +817,8 @@ class SettingsWindow:
                 sect, "fullscreen",
                 str(self.fullscreen_checks[key].get_active()).lower()
             )
+            self.config.set(sect, "compositor_fullscreen",
+                            str(self.compositor_checks[key].get_active()).lower())
             self.config.set(
                 sect, "screen_res",
                 self.res_combos[key].get_active_text() or "1024x768"

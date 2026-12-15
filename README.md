@@ -2,6 +2,48 @@
 
 A system tray launcher for SheepShaver and BasiliskII on Raspberry Pi touchscreen devices. Launch classic Mac emulators with one tap, configure display settings, and automatically work around the input and audio issues that affect these emulators under Wayland.
 
+## Changes in 2.7.0
+
+### Desktop-managed fullscreen
+
+On an X11 or XWayland emulator, select **Fullscreen** and **Let the desktop
+manage fullscreen (VNC)** for each emulator you want to use. Apply the
+settings and relaunch. Existing configurations keep native fullscreen by
+default. For a kiosk or shell script, copy the updated launch command or use
+
+```sh
+emu-wrapper --binary /path/to/BasiliskII.bin --window-name "Basilisk II" --nogui --screen dga/640/480 --compositor-fullscreen
+```
+
+The wrapper starts the requested guest resolution in a window. The desktop
+then presents it fullscreen. This avoids SDL's fullscreen mouse grab.
+A helper watches window map events for this process and title, including
+replacement windows created by color-depth changes. It ignores dialogs and
+sleeps between events. If the desktop lacks fullscreen support, the wrapper
+keeps native fullscreen. If a later request fails, the window remains usable.
+The option has no effect on windowed launches. Select **No GUI** for
+predictable startup when the emulator's own preferences dialog overrides
+command-line display settings.
+
+Use absolute pointer mode in your VNC viewer. Leave the physical display's
+rotation, margins and calibration in place. On a single Wayland output the
+touch shim sends calibrated positions through the Wayland virtual pointer
+protocol. This avoids losing absolute VNC tracking after an X11 pointer warp.
+Clicks still use XTEST. Multiple outputs, missing protocol support or a lost
+helper fall back to XTEST movement, where switching between touch and VNC
+may still require relaunching the guest. Disable the checkbox to revert.
+
+The installer uses python3-xlib and builds a small local helper with a C
+compiler, libwayland-dev and wayland-scanner. The protocol XML comes from
+[wlr-protocols](https://github.com/swaywm/wlr-protocols/blob/master/unstable/wlr-virtual-pointer-unstable-v1.xml)
+and retains its license. The option does not configure a VNC server or
+change the local display refresh rate.
+
+Check with `python3 -B -m unittest discover -s tests` and, in a desktop
+session, `python3 -B tests/gtk_fullscreen.py`. Verify pointer tracking at
+the corners and center before and after switching color depth and returning
+to Finder. Test pen input followed by remote mouse movement.
+
 ## Changes in 2.6.0
 
 The tray and diagnostic services use validated process IDs from the wrapper

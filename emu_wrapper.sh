@@ -13,7 +13,8 @@
 
 set -euo pipefail
 
-SHIM="/opt/emulator-manager/touch_shim.py"
+HELPER_DIR=$(dirname "$(readlink -f "$0")")
+SHIM="$HELPER_DIR/touch_shim.py"
 SHIM_PID=""
 EMU_PID=""
 WATCHDOG_PID=""
@@ -23,6 +24,8 @@ EMU_BINARY=""
 WINDOW_NAME=""
 NOGUI=false
 SCREEN=""
+COMPOSITOR=false
+FULLSCREEN_PID=""
 EMU_ARGS=()
 
 # ── Parse arguments ──
@@ -31,6 +34,7 @@ while [[ $# -gt 0 ]]; do
     case "$1" in
         --binary)      EMU_BINARY="$2"; shift 2 ;;
         --window-name) WINDOW_NAME="$2"; shift 2 ;;
+        --compositor-fullscreen) COMPOSITOR=true; shift ;;
         --nogui)       NOGUI=true; shift ;;
         --screen)      SCREEN="$2"; shift 2 ;;
         --)            shift; EMU_ARGS=("$@"); break ;;
@@ -106,6 +110,10 @@ echo "[wrapper] DISPLAY=$DISPLAY WAYLAND_DISPLAY=${WAYLAND_DISPLAY:-<unset>}"
 
 cleanup() {
     echo "[wrapper] Cleaning up..."
+    if [[ -n "$FULLSCREEN_PID" ]]; then
+        kill "$FULLSCREEN_PID" 2>/dev/null || true
+        wait "$FULLSCREEN_PID" 2>/dev/null || true
+    fi
     if [[ -n "$WATCHDOG_PID" ]]; then
         kill "$WATCHDOG_PID" 2>/dev/null || true
     fi
@@ -153,11 +161,27 @@ fi
 
 xset s off -dpms 2>/dev/null || true
 
+if [[ "$COMPOSITOR" == true && "$SCREEN" == dga/* ]]; then
+    fullscreen_helper=$(dirname "$(readlink -f "$0")")/compositor_fullscreen.py
+    if timeout 6 /usr/bin/python3 "$fullscreen_helper" --check; then
+        SCREEN="win/${SCREEN#dga/}"
+    else
+        echo "[wrapper] Compositor unavailable, keeping native fullscreen" >&2
+        COMPOSITOR=false
+    fi
+else
+    COMPOSITOR=false
+fi
+
 # ── Start the touch shim ──
 
 if [[ -x "$SHIM" ]]; then
     echo "[wrapper] Starting touch shim (window: $WINDOW_NAME)"
-    /usr/bin/python3 "$SHIM" --window-name "$WINDOW_NAME" &
+    shim_args=(--window-name "$WINDOW_NAME")
+    if [[ "$COMPOSITOR" == true ]]; then
+        shim_args+=(--compositor-fullscreen)
+    fi
+    /usr/bin/python3 "$SHIM" "${shim_args[@]}" &
     SHIM_PID=$!
     sleep 0.5
 else
@@ -176,6 +200,10 @@ EMU_CMD+=("${EMU_ARGS[@]}")
 echo "[wrapper] Starting ${EMU_CMD[*]}"
 "${EMU_CMD[@]}" &
 EMU_PID=$!
+if [[ "$COMPOSITOR" == true ]]; then
+    /usr/bin/python3 "$fullscreen_helper" "$EMU_PID" "$WINDOW_NAME" &
+    FULLSCREEN_PID=$!
+fi
 if [[ -n "$AUDIO_DIR" ]]; then
     echo "$EMU_PID" > "$AUDIO_DIR/emulator" || true
 fi

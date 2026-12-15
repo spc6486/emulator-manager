@@ -297,8 +297,49 @@ def is_window_focused(window_name):
 _DEVNULL = {"stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
 
 
-def mouse_move(x, y):
-    subprocess.run(["xdotool", "mousemove", str(x), str(y)], **_DEVNULL)
+class Pointer:
+    """Use compositor coordinates when enabled, otherwise retain XTEST."""
+
+    def __init__(self, cfg, managed):
+        self.width, self.height = cfg.screen_w, cfg.screen_h
+        self.child = None
+        if managed and os.environ.get("WAYLAND_DISPLAY"):
+            try:
+                self.child = subprocess.Popen(
+                    [os.path.join(os.path.dirname(os.path.realpath(__file__)), "wayland-pointer")],
+                    stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+                self._expect("ready")
+                print("[shim] Wayland absolute pointer ready", flush=True)
+            except OSError:
+                self.close()
+                print("[shim] Wayland pointer unavailable, using XTEST", flush=True)
+
+    def _expect(self, message):
+        stream = self.child.stdout
+        if not select.select([stream], [], [], .5)[0] or stream.readline().strip() != message:
+            raise OSError("Wayland pointer did not respond")
+
+    def move(self, x, y):
+        if self.child:
+            try:
+                print(x, y, self.width, self.height, file=self.child.stdin, flush=True)
+                self._expect("ok")
+                return
+            except OSError:
+                self.close()
+                print("[shim] Pointer lost, falling back to XTEST", flush=True)
+        subprocess.run(["xdotool", "mousemove", str(x), str(y)], **_DEVNULL)
+
+    def close(self):
+        if self.child:
+            self.child.kill()
+            self.child.wait()
+            self.child.stdout.close()
+            try:
+                self.child.stdin.close()
+            except OSError:
+                pass
+            self.child = None
 
 
 def mouse_down():
@@ -318,7 +359,7 @@ def mouse_double_click():
 
 # ── Main loop ───────────────────────────────────────────────────────
 
-def run(cfg, window_name):
+def run(cfg, window_name, mouse_move):
     """Main event loop: grab, transform, inject."""
 
     # Open the touchscreen device — try configured path, then auto-detect
@@ -702,12 +743,17 @@ def main():
         "--config",
         help="Path to config.ini (default: ~/.config/emulator-manager/config.ini)",
     )
+    parser.add_argument("--compositor-fullscreen", action="store_true")
     args = parser.parse_args()
 
     cfg = Config()
     cfg.load(args.config)
 
-    run(cfg, args.window_name)
+    pointer = Pointer(cfg, args.compositor_fullscreen)
+    try:
+        run(cfg, args.window_name, pointer.move)
+    finally:
+        pointer.close()
 
 
 if __name__ == "__main__":

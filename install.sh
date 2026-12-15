@@ -105,6 +105,9 @@ done
 
 echo "Checking dependencies..."
 NEEDED=""
+dpkg -s libwayland-dev &>/dev/null || NEEDED="$NEEDED libwayland-dev"
+command -v cc &>/dev/null || NEEDED="$NEEDED gcc libc6-dev"
+dpkg -s python3-xlib &>/dev/null || NEEDED="$NEEDED python3-xlib"
 dpkg -s python3-evdev &>/dev/null || NEEDED="$NEEDED python3-evdev"
 dpkg -s python3-gi &>/dev/null || NEEDED="$NEEDED python3-gi"
 dpkg -s gir1.2-ayatanaappindicator3-0.1 &>/dev/null || NEEDED="$NEEDED gir1.2-ayatanaappindicator3-0.1"
@@ -157,14 +160,21 @@ rm -f /tmp/emulator-manager-idle.pid 2>/dev/null || true
 
 # ── Install application files ──
 
+echo "Building Wayland pointer helper..."
+pointer_dir=$(mktemp -d)
+trap 'rm -rf "$pointer_dir"' EXIT
+bash "$SCRIPT_DIR/build-pointer.sh" "$pointer_dir/wayland-pointer"
+
 echo "Installing to $INSTALL_DIR..."
 sudo mkdir -p "$INSTALL_DIR"
+sudo install -m 0755 "$pointer_dir/wayland-pointer" "$INSTALL_DIR/"
 sudo cp "$SCRIPT_DIR/touch_shim.py"      "$INSTALL_DIR/"
 sudo cp "$SCRIPT_DIR/idle-bridge.py"     "$INSTALL_DIR/"
 sudo cp "$SCRIPT_DIR/emulator-manager-tray.py" "$INSTALL_DIR/"
 sudo install -m 0644 "$SCRIPT_DIR/emulator_monitor.py" "$SCRIPT_DIR/session_discovery.py" "$SCRIPT_DIR/monitor.service.in" "$INSTALL_DIR/"
 sudo cp "$SCRIPT_DIR/audio_supervisor.py" "$INSTALL_DIR/"
 sudo cp "$SCRIPT_DIR/command_keymap.py"    "$INSTALL_DIR/"
+sudo cp "$SCRIPT_DIR/compositor_fullscreen.py" "$INSTALL_DIR/"
 sudo cp "$SCRIPT_DIR/emu_wrapper.sh"     "$INSTALL_DIR/"
 sudo cp "$SCRIPT_DIR/VERSION"            "$INSTALL_DIR/"
 sudo chmod +x "$INSTALL_DIR/touch_shim.py"
