@@ -27,6 +27,23 @@
         "display",
         "ppc_state"
       ]
+    },
+    "93d5e819b5dad6abcb3d89fc6eac796a7afdbcc51a63d8f9d86561ca9f28a82e": {
+      "layout": "macemu-aarch64-v1",
+      "groups": [
+        "ticks",
+        "audio",
+        "samples",
+        "mixer",
+        "callback",
+        "interrupts",
+        "serial",
+        "timing",
+        "via",
+        "display",
+        "ppc_state",
+        "native_returns"
+      ]
     }
   },
   "basiliskii": {

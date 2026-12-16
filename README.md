@@ -220,6 +220,12 @@ A pending SheepShaver audio interrupt is considered stuck only with
 sustained callback waiting and active audio. The monitor remains usable
 without any of these groups.
 
+
+The BookMac SheepShaver native-return build adds `native_return_repairs`
+to session diagnostics. A rising count means the emulator restored a
+stale 68K context after returning from a native interrupt. Compare its
+delta with guest progress. The monitor never changes the context.
+
 #### Per-user overrides
 
 Use `sha256sum /path/to/executable` to identify the installed binary.

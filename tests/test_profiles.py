@@ -28,6 +28,12 @@ class ProfileTests(unittest.TestCase):
     def select(self):
         return profiles.select_profile(self.name, self.digest, self.home)
 
+    def test_native_return_build(self):
+        groups = profiles.select_profile(self.name, "93d5e819b5dad6abcb3d89fc6eac796a7afdbcc51a63d8f9d86561ca9f28a82e", self.home)[1]
+        self.assertIn("native_returns", groups)
+        self.assertIn("ppc_state", groups)
+        self.assertNotIn("native_returns", self.select()[1])
+
     def test_bundled_and_disabled(self):
         self.assertIn("via", self.select()[1])
         self.assertIn("timing", profiles.select_profile(

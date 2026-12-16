@@ -25,6 +25,7 @@ def requirements(name):
         groups["device"] = ["audio_open"]
     else:
         groups["ppc_state"] = ["ppc_cpu", ram, "ROMBase"]
+        groups["native_returns"] = ["native_return_repairs"]
         groups["via"] = ["via_retries"]
     return groups
 
@@ -103,7 +104,10 @@ def detect(proc, name, digest, home, run):
                and all(x in addresses for x in required[k])}
     # Object layout checked against this binary's DWARF, including the
     # extra 16 bytes added by regs_ptr() when _regs is already aligned.
-    if digest != "2277f2114d3ee0129c0d10efa57252239b860a8cbc5442b8286ed245782054f6":
+    if digest not in {
+        "2277f2114d3ee0129c0d10efa57252239b860a8cbc5442b8286ed245782054f6",
+        "93d5e819b5dad6abcb3d89fc6eac796a7afdbcc51a63d8f9d86561ca9f28a82e",
+    }:
         enabled.pop("ppc_state", None)
     if "audio" not in enabled:
         enabled.pop("mixer", None)
@@ -120,7 +124,9 @@ def inspect_group(key, addresses, mem, sample, session):
         return int.from_bytes(data, endian)
 
     a = addresses[0]
-    if key == "ppc_state":
+    if key == "native_returns":
+        sample["native_return_repairs"] = get(a, 8)
+    elif key == "ppc_state":
         ptr = get(a, 8)
         if ptr:
             regs = ptr + 16
