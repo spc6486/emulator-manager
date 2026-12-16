@@ -1,5 +1,6 @@
 """Optional fixed-layout telemetry for validated Linux AArch64 executables."""
 
+import zlib
 import json
 import os
 from pathlib import Path
@@ -9,6 +10,7 @@ def requirements(name):
     ram = "VMBaseDiff" if name == "sheepshaver" else "MEMBaseDiff"
     groups = {
         "ticks": [ram],
+        "display": ["the_buffer_copy", "the_buffer_size"],
         "audio": ["AudioStatus", "audio_frames_per_block", "speaker_mute",
                   "main_mute", "main_volume", "speaker_volume"],
         "samples": [ram, "audio_data", "RAMSize"],
@@ -22,6 +24,7 @@ def requirements(name):
     if name == "basiliskii":
         groups["device"] = ["audio_open"]
     else:
+        groups["ppc_state"] = ["ppc_cpu", ram, "ROMBase"]
         groups["via"] = ["via_retries"]
     return groups
 
@@ -98,6 +101,10 @@ def detect(proc, name, digest, home, run):
     required = requirements(name)
     enabled = {k: [addresses[x] for x in required[k]] for k in required if k in groups
                and all(x in addresses for x in required[k])}
+    # Object layout checked against this binary's DWARF, including the
+    # extra 16 bytes added by regs_ptr() when _regs is already aligned.
+    if digest != "2277f2114d3ee0129c0d10efa57252239b860a8cbc5442b8286ed245782054f6":
+        enabled.pop("ppc_state", None)
     if "audio" not in enabled:
         enabled.pop("mixer", None)
         enabled.pop("samples", None)
@@ -113,7 +120,47 @@ def inspect_group(key, addresses, mem, sample, session):
         return int.from_bytes(data, endian)
 
     a = addresses[0]
-    if key == "ticks":
+    if key == "ppc_state":
+        ptr = get(a, 8)
+        if ptr:
+            regs = ptr + 16
+            sample.update(guest_pc=get(regs+0x39c), guest_lr=get(regs+0x394),
+                          guest_special=get(regs+0x3a0))
+            ram, rom = get(addresses[1], 8), get(addresses[2])
+            if ram:
+                sample.update(guest_mode=get(ram+0x2810,4,"big"),
+                              irq_nest=get(ram+0x2818,4,"big"))
+            if rom and rom <= sample["guest_pc"] < rom + 0x400000:
+                sample["rom_offset"] = sample["guest_pc"] - rom
+    elif key == "display":
+        ptr, size = get(a, 8), get(addresses[1])
+        if not ptr or not 4096 <= size <= 128 * 1024 * 1024:
+            session.frame = None
+            return
+        # A small moving sprite may never intersect a sparse sample.
+        # Cover normal guest screens completely while gaming. Bound bandwidth
+        # on large displays and idle desktops. Persist only change events.
+        full = size <= 4*1024*1024 and sample.get("sources", 0) >= 2
+        if full:
+            part = os.pread(mem.fileno(), size, ptr)
+            if len(part) != size:
+                raise ValueError("short display read")
+            crc = zlib.crc32(part)
+        else:
+            crc = 0
+            for i in range(16):
+                part = os.pread(mem.fileno(), 256, ptr + (2*i+1)*size//32 - 128)
+                if len(part) != 256:
+                    raise ValueError("short display read")
+                crc = zlib.crc32(part, crc)
+        if ptr != get(a, 8) or size != get(addresses[1]):
+            session.frame = None
+            return
+        old = getattr(session, "frame", None)
+        session.frame = (ptr, size, full, crc)
+        if old and old[:3] == (ptr, size, full):
+            sample["display_changed"] = old != session.frame
+    elif key == "ticks":
         ram = get(a, 8)
         if ram:
             sample["ticks"] = get(ram + 0x16A, 4, "big")
@@ -144,7 +191,7 @@ def inspect_group(key, addresses, mem, sample, session):
                       underruns=get(addresses[2]), stopping=get(addresses[3], 1))
     elif key == "interrupts":
         sample["irq"] = get(a)
-        if session.name == "basiliskii":
+        if session.name == "basiliskii" or sample.get("waiting"):
             sample["audio_irq"] = bool(sample["irq"] & 16)
     elif key == "device":
         sample["audio_open"] = get(a, 1)

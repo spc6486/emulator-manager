@@ -2,6 +2,14 @@
 
 A system tray launcher for SheepShaver and BasiliskII on Raspberry Pi touchscreen devices. Launch classic Mac emulators with one tap, configure display settings, and automatically work around the input and audio issues that affect these emulators under Wayland.
 
+## Changes in 2.9.0
+
+On supported builds, monitors can flag a busy guest whose display stops
+changing even while audio and timers continue. SheepShaver diagnostics
+also record interrupt stalls and PowerPC state when available. These
+checks never restart the guest. Generic builds retain the existing
+playback and process checks. See [display progress](#display-progress-and-stalled-guests).
+
 ## Changes in 2.8.0
 
 Session monitors now detect available thread, supervisor and playback
@@ -183,6 +191,34 @@ a fallback or partial failure. A waiting service reports just its state and time
   `device`. Samples and mixer require audio. Timing exposes the number of
   attempted waits. VIA counts deferred interrupt retries. Inspect the live
   fields and verify that they advance during appropriate workloads.
+
+#### Display progress and stalled guests
+
+For the two validated timing builds, the optional `display` group samples
+the SDL shadow buffer at the regular monitor interval. With multiple
+audio sources it checks the whole buffer up to 4 MiB. Otherwise it samples
+16 small regions (4 KiB total). Only `display_changed` is written to diagnostics.
+The monitor discards pixels and keeps the previous digest in memory.
+Mode changes, missing samples and long sampling gaps reset the check.
+
+`possible-guest-stall` needs two changes during sustained main-thread
+load of at least 70% of one CPU, at least two unmuted guest sources and
+then 20 seconds of unchanged display samples under the same load.
+The warning can occur on a busy paused screen. It saves a diagnostic
+without attaching a debugger on its own and never restarts a guest.
+Sparse changes outside the sampled regions, muted games and early
+startup stalls can escape this check. Tick and audio checks still run.
+
+The validated SheepShaver timing build also has a hash-restricted
+`ppc_state` group for guest PC, link register, special flags, mode, ROM offset when
+applicable and interrupt nesting. These
+are asynchronous samples. A repeated PC alone cannot establish a hang.
+`guest-interrupt-stall` requires at least eight seconds of stopped ticks
+with high CPU, positive interrupt nesting and pending requests. It uses
+the existing rate-limited stack capture. No interrupt state is changed.
+A pending SheepShaver audio interrupt is considered stuck only with
+sustained callback waiting and active audio. The monitor remains usable
+without any of these groups.
 
 #### Per-user overrides
 

@@ -204,6 +204,8 @@ class Watch:
         self.quiet = 0
         self.saw_sdl = False
         self.saw_manager = False
+        self.motion = 0
+        self.cpu_sample = None
 
     def check(self, s, now):
         issues = []
@@ -223,7 +225,25 @@ class Watch:
         m = s["manager"]
         self.saw_manager |= bool(m)
         active = s.get("sources", 0) > 0 and not s.get("muted")
-        long("guest-ticks-stopped", steady("ticks"))
+        # A hot guest can keep ticking and servicing audio after gameplay
+        # stops. Require prior motion and continuous load, never just quiet.
+        changed = s.get("display_changed")
+        cpu = s.get("main_cpu_ns")
+        busy = False
+        if cpu is not None and self.cpu_sample:
+            before, when = self.cpu_sample
+            if 0 < now-when <= 12:
+                busy = cpu-before >= 0.70 * (now-when) * 1e9
+        self.cpu_sample = (cpu, now) if cpu is not None else None
+        if changed is None or not busy or not active or s.get("sources", 0) < 2:
+            self.motion = 0
+        elif changed:
+            self.motion = min(2, self.motion + 1)
+        long("possible-guest-stall", self.motion >= 2 and changed is False, 20)
+        stopped = steady("ticks")
+        long("guest-ticks-stopped", stopped)
+        long("guest-interrupt-stall", stopped and busy and
+             0 < s.get("irq_nest", 0) < 0x80000000 and bool(s.get("irq")), 8)
         long("main-thread-stopped", steady("main"))
         self.saw_sdl |= "sdl" in s
         long("SDL-missing", self.saw_sdl and "sdl" not in s)
@@ -416,6 +436,8 @@ class Session:
             if len(stat) == 3:
                 if tid == self.pid:
                     s["main"] = stat[2]
+                    if stat[0].isdigit():
+                        s["main_cpu_ns"] = int(stat[0])
                 if name.startswith("SDLAudio"):
                     s["sdl"] = stat[2]
         try:
@@ -468,6 +490,7 @@ class Session:
                 self.last[k] = now
             serious = {
                 "guest-ticks-stopped",
+                "guest-interrupt-stall",
                 "main-thread-stopped",
                 "SDL-stopped",
                 "audio-irq-pending",
