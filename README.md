@@ -187,14 +187,20 @@ a fallback or partial failure. A waiting service reports just its state and time
   external checks running. The monitor never infers structure offsets from
   matching names. Rebuilding can change the hash.
 * A profile may enable `ticks`, `audio`, `samples`, `mixer`, `callback`,
-  `interrupts`, `serial`, `timing`, SheepShaver's `via` or Basilisk II's
+  `interrupts`, `serial`, `timing`, SheepShaver's `via`, `native_returns`,
+  `timer_retries`, `ppc_state` or Basilisk II's
   `device`. Samples and mixer require audio. Timing exposes the number of
   attempted waits. VIA counts deferred interrupt retries. Inspect the live
   fields and verify that they advance during appropriate workloads.
 
+The SheepShaver stability build (SHA-256 `80840c7511956e9dcc239e781f0335d60deffb46f5d5cd352a71613b05ae3ced`)
+reports `timer_irq_retries` when an outstanding timer notification needs
+to be sent again. A retry alone does not establish a freeze. Check guest
+tick progress and pending interrupts alongside the counter.
+
 #### Display progress and stalled guests
 
-For the two validated timing builds, the optional `display` group samples
+For validated builds, the optional `display` group samples
 the SDL shadow buffer at the regular monitor interval. With multiple
 audio sources it checks the whole buffer up to 4 MiB. Otherwise it samples
 16 small regions (4 KiB total). Only `display_changed` is written to diagnostics.

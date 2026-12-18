@@ -26,6 +26,7 @@ def requirements(name):
     else:
         groups["ppc_state"] = ["ppc_cpu", ram, "ROMBase"]
         groups["native_returns"] = ["native_return_repairs"]
+        groups["timer_retries"] = ["timer_irq_retries"]
         groups["via"] = ["via_retries"]
     return groups
 
@@ -107,6 +108,7 @@ def detect(proc, name, digest, home, run):
     if digest not in {
         "2277f2114d3ee0129c0d10efa57252239b860a8cbc5442b8286ed245782054f6",
         "93d5e819b5dad6abcb3d89fc6eac796a7afdbcc51a63d8f9d86561ca9f28a82e",
+        "80840c7511956e9dcc239e781f0335d60deffb46f5d5cd352a71613b05ae3ced",
     }:
         enabled.pop("ppc_state", None)
     if "audio" not in enabled:
@@ -126,6 +128,8 @@ def inspect_group(key, addresses, mem, sample, session):
     a = addresses[0]
     if key == "native_returns":
         sample["native_return_repairs"] = get(a, 8)
+    elif key == "timer_retries":
+        sample["timer_irq_retries"] = get(a, 8)
     elif key == "ppc_state":
         ptr = get(a, 8)
         if ptr:

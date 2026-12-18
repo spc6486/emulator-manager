@@ -28,6 +28,21 @@ class ProfileTests(unittest.TestCase):
     def select(self):
         return profiles.select_profile(self.name, self.digest, self.home)
 
+    def test_atomic_timer_build(self):
+        digest = "80840c7511956e9dcc239e781f0335d60deffb46f5d5cd352a71613b05ae3ced"
+        syms = {key: 256 for names in profiles.requirements(self.name).values() for key in names}
+        with patch.object(profiles, "symbols", return_value=syms):
+            origin, _, groups, reason = profiles.detect(None, self.name, digest, self.home, None)
+        self.assertEqual(origin, "bundled")
+        self.assertEqual(set(groups), set(profiles.requirements(self.name)))
+        self.assertFalse(reason)
+        with tempfile.TemporaryFile() as f:
+            f.write((2**32+3).to_bytes(8, "little"))
+            f.flush()
+            sample = {}
+            profiles.inspect_group("timer_retries", [0], f, sample, None)
+            self.assertEqual(sample["timer_irq_retries"], 2**32+3)
+
     def test_native_return_build(self):
         groups = profiles.select_profile(self.name, "93d5e819b5dad6abcb3d89fc6eac796a7afdbcc51a63d8f9d86561ca9f28a82e", self.home)[1]
         self.assertIn("native_returns", groups)
