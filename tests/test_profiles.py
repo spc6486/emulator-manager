@@ -43,6 +43,24 @@ class ProfileTests(unittest.TestCase):
             profiles.inspect_group("timer_retries", [0], f, sample, None)
             self.assertEqual(sample["timer_irq_retries"], 2**32+3)
 
+    def test_synchronized_framebuffer_build(self):
+        digest = "ae178f927394ab61cd96c49af0e1ce5d9d099adcc9810001a3ba6b2cc105aa4b"
+        required = profiles.requirements(self.name)
+        syms = {key: 256 for names in required.values() for key in names}
+        with patch.object(profiles, "symbols", return_value=syms):
+            origin, _, groups, reason = profiles.detect(None, self.name, digest, self.home, None)
+            self.assertEqual(origin, "bundled")
+            self.assertEqual(set(groups), set(required))
+            self.assertFalse(reason)
+            # A profile next to a similar executable cannot enable register reads.
+            other = "0" + digest[1:]
+            self.path.with_name(other + ".json").write_text(json.dumps(
+                dict(layout="macemu-aarch64-v1", groups=["ppc_state", "display"])))
+            origin, _, groups, reason = profiles.detect(None, self.name, other, self.home, None)
+            self.assertEqual(origin, "user")
+            self.assertEqual(set(groups), {"display"})
+            self.assertIn("ppc_state", reason)
+
     def test_native_return_build(self):
         groups = profiles.select_profile(self.name, "93d5e819b5dad6abcb3d89fc6eac796a7afdbcc51a63d8f9d86561ca9f28a82e", self.home)[1]
         self.assertIn("native_returns", groups)

@@ -198,6 +198,15 @@ reports `timer_irq_retries` when an outstanding timer notification needs
 to be sent again. A retry alone does not establish a freeze. Check guest
 tick progress and pending interrupts alongside the counter.
 
+The SheepShaver synchronized SDL2 framebuffer build (SHA-256
+`ae178f927394ab61cd96c49af0e1ce5d9d099adcc9810001a3ba6b2cc105aa4b`)
+uses the same diagnostic groups as the stability build. This profile
+applies to the exact interpreter binary. Rebuilt binaries and experimental
+JIT builds need separate layout verification for PowerPC register reads.
+After a mode change, verify that the live report shows `profile` set to
+`bundled`, advancing `ticks`, and changing `guest_pc` and `display_changed`
+during active rendering.
+
 #### Display progress and stalled guests
 
 For validated builds, the optional `display` group samples

@@ -62,6 +62,24 @@
         "native_returns",
         "timer_retries"
       ]
+    },
+    "ae178f927394ab61cd96c49af0e1ce5d9d099adcc9810001a3ba6b2cc105aa4b": {
+      "layout": "macemu-aarch64-v1",
+      "groups": [
+        "ticks",
+        "audio",
+        "samples",
+        "mixer",
+        "callback",
+        "interrupts",
+        "serial",
+        "timing",
+        "via",
+        "display",
+        "ppc_state",
+        "native_returns",
+        "timer_retries"
+      ]
     }
   },
   "basiliskii": {
