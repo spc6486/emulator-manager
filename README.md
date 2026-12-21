@@ -38,6 +38,21 @@ A helper watches window map events for this process and title, including
 replacement windows created by color-depth changes. It ignores dialogs and
 sleeps between events. If the desktop lacks fullscreen support, the wrapper
 keeps native fullscreen. If a later request fails, the window remains usable.
+
+On a single HDMI display with XWayland, RandR and `wlopm`, the helper
+also watches for the compositor replacing HDMI with a temporary `NOOP-`
+output during standby. On return it requests focus once if the same
+emulator window was active at standby, is still visible and fullscreen,
+and the active window just cleared. Switching to another X window,
+unmapping the guest, a stale loss of focus or an ambiguous output
+configuration cancels recovery. No click is generated. Output checks
+run on display changes without polling while asleep.
+
+To verify, leave the guest in front, let HDMI enter standby, then wake
+with the keyboard. Before touching the screen, compare the PID reported
+by `xdotool getactivewindow getwindowpid` with the emulator PID and check
+for a fresh touchscreen grab. Also test with a different application
+in front. A compositor may decline an activation request.
 The option has no effect on windowed launches. Select **No GUI** for
 predictable startup when the emulator's own preferences dialog overrides
 command-line display settings.
