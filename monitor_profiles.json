@@ -80,6 +80,24 @@
         "native_returns",
         "timer_retries"
       ]
+    },
+    "34fd3d53c1ecb6eec304bdaa1d2c6425f84e867c017df52e1326971618d240b8": {
+      "layout": "macemu-aarch64-v1",
+      "groups": [
+        "ticks",
+        "audio",
+        "samples",
+        "mixer",
+        "callback",
+        "interrupts",
+        "serial",
+        "timing",
+        "via",
+        "display",
+        "ppc_state",
+        "native_returns",
+        "timer_retries"
+      ]
     }
   },
   "basiliskii": {
@@ -109,6 +127,21 @@
       ]
     },
     "9578a0090fd6a928aa00c614772b1f72929f3a9bcc6ed635ed6eaadfe568d6e6": {
+      "layout": "macemu-aarch64-v1",
+      "groups": [
+        "ticks",
+        "audio",
+        "samples",
+        "mixer",
+        "callback",
+        "interrupts",
+        "serial",
+        "timing",
+        "device",
+        "display"
+      ]
+    },
+    "a2f3c6c7d7ddbfe334220a2ceaddd34a83ee54f61d518e18eb605c9febbf60d7": {
       "layout": "macemu-aarch64-v1",
       "groups": [
         "ticks",

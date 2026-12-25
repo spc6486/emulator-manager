@@ -110,6 +110,7 @@ def detect(proc, name, digest, home, run):
         "93d5e819b5dad6abcb3d89fc6eac796a7afdbcc51a63d8f9d86561ca9f28a82e",
         "80840c7511956e9dcc239e781f0335d60deffb46f5d5cd352a71613b05ae3ced",
         "ae178f927394ab61cd96c49af0e1ce5d9d099adcc9810001a3ba6b2cc105aa4b",
+        "34fd3d53c1ecb6eec304bdaa1d2c6425f84e867c017df52e1326971618d240b8",
     }:
         enabled.pop("ppc_state", None)
     if "audio" not in enabled:

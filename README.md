@@ -239,7 +239,12 @@ without attaching a debugger on its own and never restarts a guest.
 Sparse changes outside the sampled regions, muted games and early
 startup stalls can escape this check. Tick and audio checks still run.
 
-The validated SheepShaver timing build also has a hash-restricted
+The bundled profiles include the tested Linux ARM64 binaries from
+[BookMac 1.0.0](https://github.com/spc6486/macemu/blob/9e42c8d9aab05035338edae2e0e1c6f7347eead5/BOOKMAC-COMBINED.md).
+Changing Performance settings does not change the executable hash.
+Locally rebuilt binaries need independent validation.
+
+The validated SheepShaver timing and combined builds also have a hash-restricted
 `ppc_state` group for guest PC, link register, special flags, mode, ROM offset when
 applicable and interrupt nesting. These
 are asynchronous samples. A repeated PC alone cannot establish a hang.

@@ -43,6 +43,19 @@ class ProfileTests(unittest.TestCase):
             profiles.inspect_group("timer_retries", [0], f, sample, None)
             self.assertEqual(sample["timer_irq_retries"], 2**32+3)
 
+    def test_bookmac_combined_profiles(self):
+        for name, digest in (
+            ("sheepshaver", "34fd3d53c1ecb6eec304bdaa1d2c6425f84e867c017df52e1326971618d240b8"),
+            ("basiliskii", "a2f3c6c7d7ddbfe334220a2ceaddd34a83ee54f61d518e18eb605c9febbf60d7"),
+        ):
+            required = profiles.requirements(name)
+            syms = {symbol: 256 for names in required.values() for symbol in names}
+            with self.subTest(name=name), patch.object(profiles, "symbols", return_value=syms):
+                origin, _, groups, reason = profiles.detect(None, name, digest, self.home, None)
+                self.assertEqual(origin, "bundled")
+                self.assertEqual(set(groups), set(required))
+                self.assertFalse(reason)
+
     def test_synchronized_framebuffer_build(self):
         digest = "ae178f927394ab61cd96c49af0e1ce5d9d099adcc9810001a3ba6b2cc105aa4b"
         required = profiles.requirements(self.name)
