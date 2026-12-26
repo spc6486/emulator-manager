@@ -2,6 +2,23 @@
 
 A system tray launcher for SheepShaver and BasiliskII on Raspberry Pi touchscreen devices. Launch classic Mac emulators with one tap, configure display settings, and automatically work around the input and audio issues that affect these emulators under Wayland.
 
+## Changes in 2.10.0
+
+Each emulator has its own launch controls. Manager reads the selected Linux
+executable for GTK, screen mode, SDL2 and keycode support without running it.
+Missing executables disappear from the launch menu. Paths remain editable
+in Settings. Unknown builds and launcher scripts get a plain launch without
+unverified emulator flags. Use the actual executable for feature detection.
+The clipboard command uses the same checks as Launch.
+
+Choose **SheepShaver Settings (Performance)** or **BasiliskII Settings
+(Performance)** from the tray for a detected BookMac build. This opens the
+native editor even with **No GUI** selected. Open **Performance** and use
+**File → Save** or **Start**. Generic GTK builds get a Settings entry without
+the Performance label. The editor owns all tuning preferences. Manager
+never writes those values. Host touchscreen and audio supervision remain
+independent of the guest translator.
+
 ## Changes in 2.9.0
 
 On supported builds, monitors can flag a busy guest whose display stops
@@ -240,7 +257,7 @@ Sparse changes outside the sampled regions, muted games and early
 startup stalls can escape this check. Tick and audio checks still run.
 
 The bundled profiles include the tested Linux ARM64 binaries from
-[BookMac 1.0.0](https://github.com/spc6486/macemu/blob/9e42c8d9aab05035338edae2e0e1c6f7347eead5/BOOKMAC-COMBINED.md).
+[BookMac 1.0.0](https://github.com/spc6486/macemu/blob/bookmac/BOOKMAC.md).
 Changing Performance settings does not change the executable hash.
 Locally rebuilt binaries need independent validation.
 

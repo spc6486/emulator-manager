@@ -15,6 +15,7 @@ import glob
 import shlex
 
 from session_discovery import Discovery
+from launch_capabilities import detect
 
 from audio_supervisor import sessions
 
@@ -243,18 +244,26 @@ def read_calibration_info():
 
 # ── Build launch command ────────────────────────────────────────────
 
-def launch_args(config, emu, wrapper):
+def launch_args(config, emu, wrapper, settings=False):
     key = emu["key"]
     binary = config.emu_path(key)
     parts = [wrapper, "--binary", binary, "--window-name", emu["window"]]
     sect = config.launch_section(key)
-    if config.getbool(sect, "nogui", fallback=True):
+    support = detect(binary, emu["window"])
+    if settings and not support.gui:
+        return []
+    if support.gui and not settings and config.getbool(sect, "nogui", fallback=True):
         parts.append("--nogui")
-    screen = config.get_screen_string(key)
+    screen = config.get_screen_string(key) if support.screen else ""
+    if screen.startswith("dga/") and not support.fullscreen:
+        screen = "win/" + screen[4:]
     if screen:
         parts.extend(["--screen", screen])
-    if screen.startswith("dga/") and config.getbool(sect, "compositor_fullscreen", fallback=False):
+    if (support.compositor and screen.startswith("dga/")
+            and config.getbool(sect, "compositor_fullscreen", fallback=False)):
         parts.append("--compositor-fullscreen")
+    if settings:
+        parts.extend(["--", "--nogui", "false"])
     return parts
 
 
@@ -320,11 +329,13 @@ class EmulatorProcess:
             return self.running_key
         return self.external_key
 
-    def launch(self, config, emu):
+    def launch(self, config, emu, settings=False):
         if self.is_running or self.external_key:
             return False
         key = emu["key"]
-        cmd = launch_args(config, emu, WRAPPER_PATH)
+        cmd = launch_args(config, emu, WRAPPER_PATH, settings)
+        if not cmd:
+            return False
         try:
             self.proc = subprocess.Popen(cmd, start_new_session=False)
             self.running_key = key
@@ -500,6 +511,15 @@ class SettingsWindow:
                 self.command_states[key] = enabled
             fbox.pack_start(command_check, False, False, 0)
 
+            widgets = {
+                "gui": (nogui_chk,),
+                "screen": (res_combo, res_lbl),
+                "fullscreen": (fs_chk,),
+                "compositor": (managed,),
+                "keymap": (command_check,),
+            }
+            entry.connect("changed", self._refresh_options, emu, widgets, copy_btn)
+            self._refresh_options(entry, emu, widgets, copy_btn)
             frame.add(fbox)
             emu_page.pack_start(frame, False, False, 0)
 
@@ -752,6 +772,17 @@ class SettingsWindow:
         self._status_label.set_text(text)
         self._later(timeout_ms, lambda: self._status_label.set_text(""))
 
+    @staticmethod
+    def _refresh_options(entry, emu, widgets, copy_btn):
+        path = os.path.expanduser(entry.get_text())
+        support = detect(path, emu["window"])
+        for feature, controls in widgets.items():
+            for control in controls:
+                visible = getattr(support, feature)
+                control.set_no_show_all(not visible)
+                control.set_visible(visible)
+        copy_btn.set_sensitive(os.path.isfile(path) and os.access(path, os.X_OK))
+
     def _on_browse(self, button, entry):
         dialog = Gtk.FileChooserDialog(
             title="Select emulator binary",
@@ -847,7 +878,7 @@ class SettingsWindow:
         changes = {
             key: check.get_active()
             for key, check in self.command_checks.items()
-            if check.get_active() != self.command_states[key]
+            if check.get_visible() and check.get_active() != self.command_states[key]
         }
         running = find_external_emulator() if changes else None
         if running in changes:
@@ -899,6 +930,7 @@ class EmulatorManagerApp:
     def _build_menu(self):
         self.menu = Gtk.Menu()
         self.menu_items = {}
+        self.editor_items = {}
 
         # Plain-label items only: the tray menu is exported over
         # StatusNotifier/dbusmenu, which carries label, icon, sensitivity
@@ -909,6 +941,12 @@ class EmulatorManagerApp:
             item.connect("activate", self._on_launch, emu)
             self.menu.append(item)
             self.menu_items[emu["key"]] = item
+
+        for emu in EMULATORS:
+            item = Gtk.MenuItem()
+            item.connect("activate", self._on_launch, emu, True)
+            self.menu.append(item)
+            self.editor_items[emu["key"]] = item
 
         self.menu.append(Gtk.SeparatorMenuItem())
 
@@ -938,7 +976,14 @@ class EmulatorManagerApp:
         for emu in EMULATORS:
             item = self.menu_items[emu["key"]]
             path = self.config.emu_path(emu["key"])
-            path_exists = bool(path) and os.path.isfile(path)
+            path_exists = bool(path) and os.path.isfile(path) and os.access(path, os.X_OK)
+            support = detect(path, emu["window"])
+            editor = self.editor_items[emu["key"]]
+            label = "Settings (Performance)" if support.performance else "Settings"
+            editor.set_label(f"{emu['name']} {label}…")
+            editor.set_visible(support.gui)
+            editor.set_sensitive(not active)
+            item.set_visible(path_exists or active == emu["key"])
 
             if active == emu["key"]:
                 item.set_label(f"{emu['name']} \u2014 Running")
@@ -976,7 +1021,7 @@ class EmulatorManagerApp:
             self._update_menu_state()
         return True
 
-    def _on_launch(self, menu_item, emu):
+    def _on_launch(self, menu_item, emu, settings=False):
         path = self.config.emu_path(emu["key"])
         if not path or not os.path.isfile(path):
             dialog = Gtk.MessageDialog(
@@ -995,7 +1040,7 @@ class EmulatorManagerApp:
         if self.emu.active_key:
             self._update_menu_state()
             return
-        if self.emu.launch(self.config, emu):
+        if self.emu.launch(self.config, emu, settings):
             self._update_menu_state()
             GLib.timeout_add(500, lambda: (self._poll_tick(), False)[1])
 

@@ -175,6 +175,7 @@ sudo install -m 0644 "$SCRIPT_DIR/monitor_profiles.py" "$SCRIPT_DIR/monitor_prof
 sudo install -m 0644 "$SCRIPT_DIR/emulator_monitor.py" "$SCRIPT_DIR/session_discovery.py" "$SCRIPT_DIR/monitor.service.in" "$INSTALL_DIR/"
 sudo cp "$SCRIPT_DIR/audio_supervisor.py" "$INSTALL_DIR/"
 sudo cp "$SCRIPT_DIR/command_keymap.py"    "$INSTALL_DIR/"
+sudo install -m 0644 "$SCRIPT_DIR/launch_capabilities.py" "$INSTALL_DIR/"
 sudo cp "$SCRIPT_DIR/compositor_fullscreen.py" "$INSTALL_DIR/"
 sudo cp "$SCRIPT_DIR/emu_wrapper.sh"     "$INSTALL_DIR/"
 sudo cp "$SCRIPT_DIR/VERSION"            "$INSTALL_DIR/"
